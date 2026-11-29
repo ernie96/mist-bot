@@ -10,8 +10,28 @@ keeps it, and says how each kind of conflict is settled.
 uv run python sync_upstream.py          what's new upstream, and which files would conflict
 uv run python sync_upstream.py merge    merge, settle the usual conflicts, rebuild generated files
 uv run pytest tests/test_fork.py        did the merge undo anything below?
+uv run pytest tests/test_mcp.py         the MCP tools against the merged code
 uv run python check.py                  everything else
 ```
+
+**Every merge checks the MCP tools.** Upstream adds features without knowing about the fork's
+control by other programs, so after each merge, before the release:
+
+1. Read the "MCP check" line the report prints: upstream's new code files under `unclefarmer/gui/`
+   and `unclefarmer/engine/`, the new windows and jobs.
+2. For each new feature a player can start, stop or read (a Tools job, a Run menu command, a window
+   with its own state), decide whether an assistant needs it, and add it: a job goes in
+   `control.TOOL_NAMES` (and `CONFIRMED`/`CHECKABLE` in `gui/remote.py` when it spends or has a
+   check); anything else becomes a tool in `control.TOOLS` with a `t_<name>` in `gui/remote.py`,
+   and a test in `tests/test_mcp.py`. A feature that is only new settings needs nothing: the
+   settings tools already read and change every character and app setting.
+3. Check the tools still read what upstream changed: a file moved (results per character in
+   1.0.14), a renamed window method (pyright finds those), or a new way a game can be busy (the
+   character chain in 1.0.15, which `stop` must end).
+4. Note the new tools in the changelog under "Control by an AI assistant".
+
+`tests/test_mcp.py` fails by itself when a new job appears in `engine/triggers.TOOLS` without a
+`run_tool` entry.
 
 `sync_upstream.py merge` commits nothing. It settles these by itself:
 
@@ -48,7 +68,7 @@ Each is held by a test in `tests/test_fork.py`.
 | Updates from this fork's releases, one signed exe (Ed25519, `MistBot-update-v1`) | `unclefarmer/updater.py`, `release.py` |
 | Releases also carry `MistBot-<version>.zip`, the exe in a `Mist Bot` folder | `release.py` |
 | One exe build (Nuitka onefile) | `build_exe.py`, `unclefarmer/paths.py` |
-| Contact, Telegram updates channel, donations (Ernesto's) | `unclefarmer/contact.py`, `unclefarmer/gui/contact.py`, Help menu in `unclefarmer/gui/main.py` |
+| Contact, Telegram updates channel, donations (Ernesto's) | `unclefarmer/contact.py`, `unclefarmer/gui/contact.py`, Help menu in `unclefarmer/gui/main.py` (`help_telegram` and `help_donate` in upstream's `unclefarmer/shortcuts.py`, Donate in `dialog_opens`) |
 | Update check every 6 hours while open | `unclefarmer/gui/mainparts/updates.py`, `first_run` in `editing.py` |
 | A message from Ernesto, shown once (`message.txt` beside the web page; `message_seen` in settings.json) | new file `unclefarmer/message.py`; `check_message` in `unclefarmer/gui/mainparts/updates.py` |
 | Control by other programs (MCP) | new files `unclefarmer/control.py`, `unclefarmer/mcpserver.py`, `unclefarmer/gui/remote.py`; hooks listed below |

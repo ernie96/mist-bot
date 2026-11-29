@@ -105,11 +105,12 @@ GAME = {"game": {"type": ["string", "integer"],
 CONFIRM = {"confirm": _b("Must be true. Ask the player first: this can't be undone or affects the game.")}
 TOOL_NAMES = ("gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "bounties", "construction_scan",
               "gather", "dungeon", "lose_xp", "restock", "sell_collection", "sell_shards", "clean_bag",
-              "store_items", "update_shard_prices", "survey", "manage_team")
+              "store_items", "update_shard_prices", "survey", "manage_team", "buy_collection")
 PUBLISH_KINDS = ("announcement", "broadcast", "system")
 MARKET_ACTIONS = ("scan", "search", "seller", "buy")
 PERIODS = ("run", "today", "yesterday", "day", "week", "month", "all")
 COPY_PARTS = ("before", "after", "fighting", "team", "throw", "sell", "store", "keep", "supplies", "full")
+JOB_ACTIONS = ("status", "start", "stop")      # character_chain and arnebia_transfer
 MEM_PARTS = ("all", "state", "self", "bag", "slots", "skills", "equipment", "beasts", "pets", "modes", "ui",
              "entities")
 
@@ -191,6 +192,17 @@ TOOLS: tuple[Tool, ...] = (
           "character": _s("The character to run it for, logging it in when needed.")}, kind=ACT),
     Tool("stop", "Stop a game's run the safe way, as the Stop button does.", GAME, kind=ACT),
     Tool("stop_all", "Stop every running bot.", kind=ACT),
+    Tool("character_chain", "Run, Character chain: several characters farm one after the other in one game. "
+                            "action=status (default) lists the saved rows, which are done today and what is "
+                            "going; start starts the saved chain on the game; stop ends it. The player sets the "
+                            "rows up in Uncle Farmer.",
+         {**GAME, "action": _s("status, start or stop.", enum=list(JOB_ACTIONS))}, kind=ACT),
+    Tool("arnebia_transfer", "Tools, Arnebia transfer: moves arnebia from a payer character to the main character "
+                             "of the same account through enhanced equipment, losing some on the way. "
+                             "action=status (default) gives its settings and totals; start (needs confirm) "
+                             "starts or carries it on in the game; stop ends it. The player sets it up in "
+                             "Uncle Farmer.",
+         {**GAME, "action": _s("status, start or stop.", enum=list(JOB_ACTIONS)), **CONFIRM}, kind=ACT),
     Tool("pause", "Pause a game's run where it is (keys let go, the run not ended), so the player can play by hand.",
          GAME, kind=ACT),
     Tool("resume", "Let a paused run go on.", GAME, kind=ACT),

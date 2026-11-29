@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from unclefarmer.engine import beasts, chores, dungeon, pets, script, town
+from unclefarmer.engine import beasts, chores, dungeon, pets, script, town, xpcard
 from unclefarmer.engine.bot import Stopped
 from conftest import as_bot, as_kind, stand_in
 from collections.abc import Callable
@@ -304,6 +304,34 @@ def test_still_inside_after_the_timer_it_leaves_itself(shop: None) -> None:
     g._enter()
     dungeon.run(as_bot(g), dungeon.config({"dungeon": {"cave": "Spider cave"}}))
     assert g.left == 1 and g.mid == 1531
+
+
+@pytest.mark.parametrize("moves_out", [True, False])     # the timer moved us out, or the bot left after it
+def test_the_card_is_paused_once_out_of_the_cave_not_at_the_next_trip(
+        shop: None, monkeypatch: pytest.MonkeyPatch, moves_out: bool) -> None:
+    out: list[tuple[int, str]] = []
+
+    def left(b: Any, why: str) -> None:
+        out.append((b.map_id(), why))
+    monkeypatch.setattr(xpcard, "left_dungeon", left)
+    g = Game(moves_out=moves_out, bag={"pet large blue potion": 30, "pet rice roll": 5,
+                                       "large blue potion": 80, "large red potion": 40})
+    g._enter()
+    dungeon.run(as_bot(g), dungeon.config({"dungeon": {"cave": "Spider cave"}}))
+    assert out == [(1531, "out of Spider cave")]
+
+
+def test_nothing_is_done_with_the_card_at_the_door(shop: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the game runs a paused card by itself as we go in: a resume at the door spent it on the walk
+    touched: list[str] = []
+    for name in ("_toggle", "_use"):          # (a look is fine: nothing pressed)
+        def call(*_a: Any, n: str = name, **_k: Any) -> None:
+            touched.append(n)
+        monkeypatch.setattr(xpcard, name, call)
+    g = Game(bag={"pet large blue potion": 30, "pet rice roll": 5, "large blue potion": 80, "large red potion": 40})
+    g.p.update(xp_cards=[2.0], xp_card_pause=True)
+    dungeon.make_ready(as_bot(g), "Scorpion Cave", dungeon.config(g.p))
+    assert touched == []
 
 
 def test_turned_away_is_written_down_and_no_other_cave_is_tried(shop: None) -> None:

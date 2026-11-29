@@ -78,7 +78,22 @@ def report(theirs: str) -> list[str]:
     trial = git("merge-tree", "--write-tree", "--name-only", "HEAD", theirs, check=False)
     conflicts = re.findall(r"CONFLICT \([^)]*\): Merge conflict in (.+)", trial)
     print("Would conflict: %s" % (", ".join(conflicts) or "nothing"))
+    mcp_review(theirs)
     return conflicts
+
+
+# Where upstream's new features show up for the MCP tools (control.TOOLS, gui/remote.py): a new
+# window feature (gui/mainparts), a new job or engine part (engine), a new window (gui).
+MCP_AREAS = ("unclefarmer/gui/", "unclefarmer/engine/")
+
+
+def mcp_review(theirs: str) -> list[str]:
+    """Upstream's new source files, for the MCP check every merge makes: does an assistant need a
+    tool (or a run_tool job) for what they do? tests/test_mcp.py also fails on a new job."""
+    added = [p for p in git("diff", "--name-only", "--diff-filter=A", "HEAD..." + theirs, "--").split("\n")
+             if p.endswith(".py") and p.startswith(MCP_AREAS)]
+    print("MCP check: new upstream code to review for tools: %s" % (", ".join(added) or "none"))
+    return added
 
 
 def conflicted() -> list[str]:
@@ -168,7 +183,8 @@ def merge(theirs: str) -> None:
             print("  %s kept as this fork has it: carry over any new facts from %s's version by hand"
                   % (path, theirs))
     print("Still to settle by hand: %s" % (", ".join(still) or "nothing"))
-    print("\nThen: uv run pytest tests/test_fork.py, uv run python check.py, and commit.")
+    print("\nThen: check the MCP tools against what upstream added (the MCP check line above, and FORK.md),"
+          "\nuv run pytest tests/test_fork.py tests/test_mcp.py, uv run python check.py, and commit.")
 
 
 def main() -> None:

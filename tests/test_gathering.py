@@ -47,6 +47,7 @@ class Agent:
 
     def __init__(self, game: Game) -> None:
         self.g = game
+        self.actions = 0                    # requests acting in the game, as link.AgentLink counts them
 
     def json(self, line: str) -> Any:
         g = self.g
@@ -92,6 +93,8 @@ class Game:
         self.gathering = False
         self.next_cast = 0.0
         self.starts = 0
+        self.started_at: list[float] = []
+        self.drank_at: list[float] = []
         self.attack_at: float | None = None
         self.fought = 0
         self.travelled: list[Any] = []
@@ -151,6 +154,8 @@ class Game:
         self.looked += 1
         if self.hp < 100:                 # a potion: it stops gathering in the game
             self.drank += 1
+            self.drank_at.append(self.clock.now)
+            self.a.actions += 1           # the potion: an item used
             self.hp = 100
             self.gathering = False
         return me if me is not None else self.me()
@@ -165,6 +170,7 @@ class Game:
 
     def fight_back(self) -> None:
         self.fought += 1
+        self.a.actions += 1
         self.attack_at = None
         self.gathering = False            # a fight stops gathering
         self.x += 4                       # and moves us off the spot
@@ -189,8 +195,13 @@ class Game:
 
     def key(self, k: str, ms: int=60) -> None:
         self.pressed.append(k)
+        self.a.actions += 1
         if k == "rctrl" and getattr(self, "cursor", None) == (gathering.PANEL, 1):
-            self.page = "skill"
+            if self.gathering:
+                self._stop(self)          # the use key on a skill that is going stops it, asking nothing
+                self.page = None
+            else:
+                self.page = "skill"
 
     def bag_rows(self) -> list[dict[str, Any]]:
         return [{"name": n, "count": c} for n, c in self.bag.items()]
@@ -198,7 +209,7 @@ class Game:
     # menus
     def entries(self) -> list[Entry]:
         menus: dict[str, Page] = {
-            "skill": [("Stop Fishing", self._stop)] if self.gathering else [("Start Fishing", "confirm")],
+            "skill": [("Start Fishing", "confirm")],
             "confirm": [("Fishing; Use the Fishing Skill to catch fish in the specified Water area.", None),
                         ("Confirm", self._start)]}
         page = menus.get(self.page or "") or self.pages.get(self.page or "")
@@ -210,6 +221,7 @@ class Game:
 
     def _start(self, g: Game) -> None:
         self.starts += 1
+        self.started_at.append(self.clock.now)
         if self.catches_on and self.vitality > 0:
             self.gathering = True
             self.next_cast = self.clock.now + 0.6
@@ -967,11 +979,19 @@ def test_outside_it_looks_after_itself_and_starts_again() -> None:
     assert g.looked > 1 and g.drank == 1 and g.starts == 2
 
 
-def test_a_menu_offering_stop_means_it_runs_already() -> None:
+def test_a_menu_that_isnt_the_skills_question_is_closed_and_nothing_chosen() -> None:
     g = Game(vitality=12)
-    g.gathering = True
-    assert gathering.start(as_bot(g), "Fishing") is True
-    assert g.stopped == 0 and g.page is None             # Stop is never chosen
+    g.pages["skill"] = [("Hello Hero", None), ("Leave", None)]
+    g.entries = lambda: g.pages["skill"]  # type: ignore[method-assign,assignment]
+    g.page = None
+
+    def key(k: str, ms: int = 60) -> None:
+        g.pressed.append(k)
+        g.page = "skill"
+    g.key = key                          # type: ignore[method-assign]
+    assert gathering.start(as_bot(g), "Fishing") is False
+    assert g.page is None and g.starts == 0
+
 
 
 def test_no_gangs_area_is_entered_without_room_in_the_bag(inner_hall: None, monkeypatch: pytest.MonkeyPatch) -> None:

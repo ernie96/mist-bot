@@ -1,5 +1,435 @@
 # What's new
 
+## 1.0.15
+
+This version comes with game agent 82. Uncle Farmer offers it when it starts: close your games
+first, then start them again.
+
+**Control by an AI assistant**
+
+- New tool character_chain: lists the saved chain (which characters are done today, what is
+  going), starts it on a game and stops it.
+- New tool arnebia_transfer: says its settings and totals so far, starts or carries it on (it
+  spends the payer's arnebia, so it asks you first), and stops it.
+- run_tool knows the new Buy collection items job (buy_collection; it spends gold coins, so it asks
+  you first; check_only looks without buying).
+- stop now also ends a character chain or an arnebia transfer while it is between two runs, when
+  no run is going on that game.
+- Tools that start a job refuse a game a character chain or the arnebia transfer is using, as the
+  Tools menu does.
+- The new settings (talents and medals for farming, the Bosses tab, how a follow goes, skill page 1,
+  the game's own speech) are read and changed with the settings tools, as before.
+
+**Help menu**
+
+- Upstream's menus are now built from the keyboard shortcuts list; Donate and the Telegram updates
+  channel are in it, so they can have keys of their own too.
+
+**The Assassin fights like an Assassin** (untested in game - worked out from the skill and talent texts)
+
+- Kidney Strike and Leap Gouge open 10 seconds of certain critical hits, and Relentless Slash (its
+  8 combos back on a critical hit, +30% each time) is pressed through them. Kidney Strike waits for
+  8 combos to spend in its window and is kept for monsters that won't die before it pays.
+- Combos are saved for Piercing Shriek (+50% critical hit for 2 minutes) while it is down (never
+  with a full bar, never more than 20 s in a row); then Fan of Knives on two monsters or more,
+  Relentless Slash while Shriek is up or its bonus builds, else Rapid Sting, Puncture and Slit Throat
+  on a long fight, Blade Fury Dance on four monsters or more.
+- The Assassin walks up to a monster itself (Automatic attack style): no more base attack pressed
+  all the way in. Shadow Steps starts a walk to a monster more than 12 yards off, and Leap Gouge
+  teleports to one 8-20 yards off when nothing is hitting it and there are combos for its window;
+  nothing is pressed during its 2.5 s channel.
+- Fixed: Blade Strike had no range, so it could be pressed at a monster anywhere; Kidney Strike and
+  Leap Gouge each named the other as the one they share a cooldown with, so they never shared it;
+  combos counted between two readings dropped by 8 even when Relentless Slash gave them back.
+
+**Tools, Arnebia transfer** (Ctrl+Shift+T; its menus were read in the game, and two laps were run in it)
+
+- Moves arnebia from a payer to the main character of the same account, through equipment, at a
+  loss: the payer buys pieces (the best weapon its class can use by default), enhances them at the
+  Forger (+5 by default, no rune ever), puts them in the Soul Storehouse; the main character takes
+  them out, breaks them down at the Blacksmith, breaks the crystals and sells the shards. Lap after
+  lap, one character after the other in one game, until the payer can't pay for another piece; it
+  says what was spent, received and lost.
+- Only the transfer's own pieces, storage numbers, crystals and shards are ever touched. A piece is
+  bought only when the arnebia also pays for enhancing it. The lap's place is saved after every
+  step: Start carries on after a stop or a lost game. Scripts: `transfer give`, `transfer take`.
+- **A quicker change of character, here and in Run, Character chain**: the next character logs in
+  half a second after the last one has left the game (about 2 s from Switch account to the next
+  one, measured in the game) instead of about 15 s: the bot no longer waits for the game's
+  connection to close, which it never does, nor 3 s before each step.
+
+**Gathering: no lost seconds, and the Storehouse** (untested in game)
+
+- Any action or fight key stops a profession skill, and so does the use key on the skill while it
+  is going. The bot thought that key opened a "Stop" menu and took no menu for a start: now it
+  presses once more when its press stopped the skill, never touches a skill that is still
+  gathering, and starts it again right after a potion, a pet's command or a fight of its own
+  instead of nine seconds later.
+- A run that starts inside a gang's gathering area (after a disconnection, or started there)
+  gathers there until the half hour ends instead of walking away from it.
+- **Put it in the Storehouse instead of selling it** (Tools, Gathering, Selling): what is gathered
+  goes to the nearest storehouse wherever it would be sold.
+
+**Market: search my whole list** (untested in game)
+
+- **Search my whole list** (Tools, Market searcher and buyer) looks for every item of My list in
+  one go: each category they are in is read once, cheapest first (all goods when an item isn't on
+  the market list), and each item keeps its own most a unit, when searching and when buying.
+  Scripts: `market search mylist`.
+- Buying now uses the most a unit of the search that found the lots, not the box as it is now:
+  a value left in the box hidden for a seller search no longer held back lots found by seller.
+
+**No second toolbox for a repair that was made after all** (untested in game)
+
+- When a toolbox's question didn't come in time (or a repair wasn't shown in the bag), the warning
+  stayed, and ten minutes later the bot used another toolbox - even when the first one had been used
+  meanwhile, by a late answer or by the player repairing by hand. A player lost an Alloy Toolbox that
+  way. Now the toolboxes are counted before trying again, and every 30 seconds while waiting: one
+  fewer than before (of the one the bot asked with, or of all of them) is the repair, and nothing
+  more is spent. A count that didn't drop, a bag that can't be
+  read, or gear still broken is no proof, and the repair is tried again as before.
+
+**Experience cards in dungeons** (untested in game)
+
+- Once the game puts the character out of a dungeon (an experience dungeon's timer, a dungeon's end
+  chest, a death), a running card is paused at once, with **Pause the card while away
+  from the monsters** ticked. It used to run on until the next trip, or until the end of the run.
+  A character following a player pauses it too: the game had run a paused card again on the way in.
+- No more resume at an experience dungeon's door: the game runs a paused card again by itself as
+  the character goes in, so the resume only spent the card on the walk in. The door is still where
+  the card is looked at: with a game agent older than 74, whose character sheet shows no card inside
+  a dungeon, no card is used inside unless a sheet read outside said none was running.
+- In an experience dungeon, with no card running, a ticked card now starts at the first moment
+  inside. The waits between looks (up to 10 minutes after "none in the bag") are cleared on the way in.
+- Any other dungeon gives its experience only with its end chest, said a player: no new card is
+  used while it is farmed (one was, and ran for nothing until the chest), and with none running, a
+  ticked card is used just before the chest is opened.
+- White Bone Cave and Bottomless pit count as dungeons for the card (and the `in_dungeon` script
+  value) too: they are "instance" maps in the data.
+
+**Keyboard shortcuts: the next game goes round from inside a game, and keys for the games only**
+(untested in game)
+
+- From inside a game, Select the next game (or the previous one) now goes round the list as it does
+  in the bot's window. It used to start again from the game in front each time, so it always gave
+  the same other game. Speak the selected game's status and Bring the selected game to the front
+  now keep the game just selected too. Start or stop the bot still acts on the game in front.
+- A third choice for where a key works: in Uncle Farmer and in the games only (`games` in
+  `shortcuts.txt`). The key is held only while one of the games of the Games list is in front, so in
+  any other program it does what it always did.
+
+- File, Keyboard shortcuts has a **Press the keys...** button: a small window takes the next keys
+  pressed and puts them in the Keys box, checked as typed keys are. Escape leaves it. A player asked
+  for it. Help, Keyboard shortcuts lists the keys that work in the games only in their own part.
+
+**Dungeons: never left by the bot's own doing** (untested in game)
+
+- Every dungeon puts the player out by itself (its timer, its end chest, the time it allows), and
+  leaving it loses the day's visit; players lost theirs to a run started inside one, a tool, a Before
+  or After farming list, or the end of a run going to its end place. A trip that starts in a dungeon
+  now farms it until the game moves the character out, then goes on from there. Its own end chest is
+  still opened to go out. After 2 hours still inside, the run stops there, inside.
+- A farm on the dungeon the character stands in is a dungeon's farm: no trip out for the bag, the
+  supplies or the drop time.
+- A wedding hall isn't left by the bot either (leaving through the Action menu loses the wedding's
+  gift): the run stops there and says so.
+- Walk to, following a team leader and coming to a player who called leave as before; so do secret
+  rooms, the gang's areas and events.
+
+**The drop time: only farm lines are held to it** (untested in game)
+
+- Only killing monsters on public maps spends the day's drop time. The daily stop, and the refusal to
+  start near the reset, now only hold runs with a `farm` line: the Dungeons tool, a dungeon step of
+  the Before or After farming list, the Tools menu (Gem Maker and the others) and scripts that only
+  run dungeons or gather run at any hour.
+- A script that only runs dungeons starts even with the day's drop time used up.
+- Inside a dungeon the daily stop waits until the game moves the character out.
+
+**Bosses: back to the farm as soon as the game says the boss died** (untested in game)
+
+- During the wait away from a boss that keeps coming back, the bot reads the game's news. When the
+  boss's last words come (the game tells the whole server, for example "Fire Lord: Damn... I want to
+  vaporize the person named ..."), it says so and goes back to the farm at once instead of waiting
+  out the minutes. The line names no map, so it goes by the boss's name: one of the same name dead
+  elsewhere brings it back early, and it leaves again if the boss is still there.
+
+**Market: a lot chosen by its listing command, and no purchase made blind after an unsure one** (untested in game)
+
+- A lot is chosen by its listing command, looked up in the menu at the moment of choosing: the
+  entry must carry exactly that listing, in the right shape (an item's number box or equipment's
+  yes or no), on one row only. Otherwise nothing is chosen and the lot isn't bought. A listing id on
+  two rows of a page is read as neither.
+- When the game doesn't say how a purchase went (no answer, or a quantity box that didn't take the
+  number or never opened), the bag decides: what came in counts as bought, at the price read.
+  When nothing came in, or the bag couldn't be read before buying, the batch stops there: the lots
+  after it are listed as not tried, and the end says to look in the bag. A refusal the game says
+  ("Not enough gold coins"...) is sure, and the batch goes on as before. This covers the Market
+  window, the script's `market buy`, the Potion Maker's materials and Buy collection items.
+- "You act too fast": the game refuses a purchase made about a second after the last one (seen in
+  game). Nothing was bought, so the lot is tried again 2 seconds later, twice at most, before it
+  counts as refused (the Market window, scripts, the Potion Maker and Buy collection items).
+- The Potion Maker buys nothing more at the market for the rest of its run after an unsure purchase
+  (the other materials, and the rounds after, are taken from the storehouse only), and counts what
+  it spent from what really came.
+
+**The game's numbers: noted as the bot sees them, and one table to ask** (untested in game)
+
+- The game names every item, monster, skill and talent by a number, which doesn't change with the
+  game's language, and keeps no list of them (looked for in the game's memory): the server sends
+  each one with its name when it is needed. Uncle Farmer now notes the numbers it sees in
+  `profiles\_learned_ids.json`: items (bag, equipment, and a shop's price and description),
+  living monsters (name, maps, most HP), skills with their class, professions, talents by class.
+  Names are kept under the game's language. Nothing about players, pets, characters, positions or
+  chat is noted; nothing is sent anywhere.
+- `data/ids.json`: the table that comes with the bot (491 items, 98 skills, 7 professions and the
+  first monster types, checked against the game), and `unclefarmer/gameids.py` to ask it by number
+  (this PC's English names fill its gaps). Players' files are folded in with
+  `python -m unclefarmer --merge-ids <files>`: English names the game's texts know, conflicts listed,
+  talents only checked (one talent with several numbers would mean the numbers are each
+  character's own).
+- First use: the Keyboard Manager names an item on a number key that is no longer in the bag
+  instead of "Item type N". The rest of the bot moves to the numbers one part at a time.
+
+**Keyboard Manager: profiles shared with a class or every character, beasts and pets on the number keys** (untested in game)
+
+- **Shared with**: a profile can stay the character's own, or be shared with every character of its class
+  (Elf, Priest...) or with every character, so a new character gets its keys back in one go. Shared
+  profiles are kept in `profiles\_keyboard_layouts.json`; the class is read from the skills the
+  character has learned.
+- **Nothing missing stops the rest**: a skill the character hasn't learned, an item missing from the bag,
+  a fusion beast or pet it doesn't own, or a key the game didn't take is left alone, and the end says
+  which ones. Before, the first one stopped the whole profile, with nothing put on.
+- **Fusion beasts and pets** on the number keys (the tab is now Number keys). A number key holding one
+  was forgotten (a beast) or saved as "Item type 1" and then refused (a pet). They are put back from
+  their bag panels. Their numbers are each character's own (seen in game: one Wind Spirit Guardian
+  was 62203, another 64034), so on another character they are found by name, a pet by its exact name.
+- Skills are found by the game's skill number, the same for every character of a class whatever the
+  skill's level (seen in game on three Elves), else by name.
+- Saving over a profile of the same name, even one hidden behind the character's own, asks first and
+  says who has it ("Farm (shared with every Hunter)"); deleting a shared one says so too.
+- A key that already holds the right item (a potion that ran out keeps its key) isn't named as
+  missing, and a preparation skill that couldn't be bound isn't cast.
+- A number key holding a fusion beast or a pet is never taken for a potion.
+
+**Bag and supplies: sensible supplies offered** (untested in game)
+
+- The Supplies list offered everything on a hotkey whose name held "potion", "rice roll", "food" or
+  "toolbox", each to be refilled at 30 and filled up to 200. Ticked by mistake with a shop as its
+  source, 200 Alloy Toolboxes cost 16 million arnebia. It now offers one row for each thing the
+  character uses, picked as a dungeon run picks them (the potion named in its settings, else the one
+  on a hotkey, else the strongest in the bag): its red and blue potions (the blues only with MP),
+  the pet's potions and food (only with a pet ticked), a toolbox, then any other supply on a hotkey
+  (pliers too, which were never offered).
+- The amounts suit the item: your potions 30 / 200, the pet's 20 / 100, the pet's food 3 / 30,
+  toolboxes 1 / 5, pliers 10 / 50, anything else 5 / 20; an item added by hand gets the same.
+- An item no shop sells (the Super potions, crafted or from gifts, the Chef's dishes) is offered
+  from the storehouse only, never to be bought.
+- Offered rows left unticked aren't saved, as before.
+- Sunset City's pharmacist sells no Large potions (ours or the pet's): the bot no longer goes there
+  for them, two wasted trips before it learned.
+
+**Character settings: a Bosses tab, and your own boss notice** (untested in game)
+
+- The boss settings were a group at the bottom of Advanced, Fighting, where players didn't think of
+  looking. They have a tab of their own in Character settings, after Fighting, with Leave demonized
+  elites alone: keeping away from bosses, leaving the map for a while, and the chat rooms told of each
+  boss seen. Every box has its shortcut letter now (the chat rooms' had none). Nothing changes in the
+  profiles.
+- **Your own line** for the boss notice, in any language: `%boss%`, `%map%` and `%pos%` are put in for
+  the boss's name, the map and where it stands. The tab shows what the chat gets as you type. Left
+  empty, the bot sends its own line in English, as before.
+
+**Keyboard shortcuts you can change** (untested in game)
+
+- **File, Keyboard shortcuts**: every command of the menus (Run, Game, Tools, Character, Messages,
+  Plans, File, View, Help), Pause and Shift+Pause, each with its keys (or none) and where they work:
+  only in Uncle Farmer, or everywhere, even inside the game. The keys are typed as text, so NVDA's
+  keys never get in the way; the window says why keys can't be used, which action has them already,
+  and what a key that works everywhere takes away. The new keys work at once.
+- The same table is `shortcuts.txt`, beside `settings.json`, one line an action
+  (`game_mute = Ctrl+M = inapp`), for players who prefer a file. A line that can't be used is said in
+  the Log tab and that action keeps its default. No file: the keys stay exactly as they were.
+- A key that works everywhere acts on the game in front when it is one of yours (the Games list
+  selects it), else on the selected game; one that opens a window brings Uncle Farmer forward first.
+- New in the Game menu, for such keys: **Select the next game**, **Select the previous game** (said
+  with the character, map and bot), **Speak the selected game's status** (adds what its bot does and
+  its HP) and **Bring the selected game to the front**. They have no key until you give them one.
+- Help, Keyboard shortcuts lists the keys as they are now.
+- A few shortcut letters of the Game and File menus that two entries shared in Urdu, Portuguese,
+  French, Spanish and Turkish were set apart.
+
+**The game's own speech: only the game in front talks** (untested in game)
+
+- A new choice in File, Settings, Speech and language, **Whenever its window isn't in front**: each
+  game talks only while its window is in front, for players with several games open. Switching to a
+  game lets it talk, switching away silences it; a bot running in it doesn't change that.
+- Each character can have its own choice (Character settings, Overview), which wins over the app's:
+  as the app says (the default), while a bot runs, always, never, or only in front.
+- Ctrl+M and Ctrl+U still hold until the next switch; a game silenced this way talks again when it
+  leaves that mode and when Uncle Farmer closes.
+
+**Fixed: settings lost when the game's server can't be read** (untested in game)
+
+- The server (S1, S2) now comes from the game's own choice, the sign-in screen's Server row, whatever
+  the route: the direct connection or any relay (Tokyo, Frankfurt, São Paulo, Singapore...), new ones
+  too. Before, it came from the connection's port alone. Needs the new agent (82): restart Mist World
+  once after updating.
+- The automatic login keeps the player's route: a player on a relay was put back on the direct
+  connection each time.
+- A profiles folder copied to another PC holds `Name--S1--<id>.json`. When that PC's bot couldn't tell
+  the server (a game route on a port it doesn't know, or no answer from the agent), it looked only for
+  `Name--<id>.json`, made a new one from the defaults and the run lost the pet, the Before and After
+  lists and the drop time. Now, with the server unknown, the one profile with a server saved for that
+  name and id is the character's (with one per server, it still can't tell them apart).
+- The log says when the server wasn't recognised and what the agent answered, to find out why.
+
+**Tools, Buy collection items** (untested in game: the tests use a pretend market)
+
+- New tool (Ctrl+Shift+L), also in the Before and After farming lists and as the script command
+  `buy_collection [check]`: at the player market, the collection lots of the items you choose (fish, ore,
+  herbs), cheapest first, never above the most a unit you set, up to your day's count (the game allows 500
+  a day, counted from 00:00 GMT and kept for each character). A whole name only ("Milkfish" never buys a
+  "Flying Fish"); lots in their first hour are passed over; what arrives is counted from the bag.
+- The game's daily cap and "not enough gold coins" end the run; a lot that can't be had is passed over.
+  It can sell the collection to the town's buyers when done, and when the bag is too heavy, then buy on.
+- **Fixed**: the bot's own files in the profiles folder (`_game_restarts`, `_interrupted_runs`...) no
+  longer show among the characters, as in Copy from another character.
+
+**More for scripts** (untested in game: the tests use a pretend game)
+
+- `chat <room> <text>`: a line on a chat channel (team, gang, international, global, map, nearby,
+  private), with `{values}` as in `say`. A line the game refuses is said in the log; the script goes on.
+- `use <item>`: an item from the bag; `used` says whether it went.
+- `wait_until <condition> [timeout=<s>]`: waits until the condition is true (60 s unless said, a day at
+  most); `wait_met` says whether it came true. Stop and Pause work while it waits.
+- New values: `boss` and `boss_dist` (the nearest field boss in view), `in_dungeon`, `bag_pct` (the bag's
+  weight, %), `deaths` (this run's); and `near("name")`, the tiles to a player in view (-1 when not).
+- `chat` sends one line a room every 3 seconds at most, and cuts a line to 300 characters.
+- A script that `set` a value of its own named `boss`, `boss_dist`, `in_dungeon`, `bag_pct`, `deaths`,
+  `wait_met` or `used` must rename it: these are now the game's.
+
+**Following a player: heal only, the distance kept, and more** (untested in game: the tests use a pretend game)
+
+- A player soloing a dungeon with a tank and a healer saw the healer attack, then heal the tank too late
+  when it took a big hit (an attack holds the global cooldown). New choices in Character settings, Team,
+  **Following a leader**: the role while following - help the fights and heal (as before), **heal only**
+  (never attacks, not even what attacks it, and a hit no longer breaks its walk off), or **attack only**
+  (never heals the team); attack what comes near the player before anyone hits it, within the tiles you
+  choose (off by default); help with the team's fights (on; off: only what attacks us); the tiles kept from
+  the player (3; never past the heal's reach for a character that heals); monsters never attacked while
+  following, by name.
+- A script's `follow` line takes the same choices for one follow:
+  `follow Tank role=heal distance=6 pull=8 help=off skip="Bone Dragon, Lich"`. A wrong option is said when
+  the script is read.
+- Copy from another character carries them with the team settings.
+
+**Out of a cable car as soon as it arrives** (measured in game; the bot's side untested in game)
+
+- Measured live, both ways between Underground of Tulip City and Lifting Platform No. 2: about 12 s after
+  boarding the game plays the car's arrival sound (1152), and from then on the door lets us out; left
+  alone, the game puts us out about 10 s later. We can walk in the cabin; only the door refuses a step
+  until the arrival.
+- The bot now walks up to the cabin's door on the side the car is going (from the map data: every cable
+  car has one) and steps out at the arrival sound, about 10 s saved a ride. With no sound to hear (an older
+  agent), it tries the door once 15 s after boarding; a door that still refuses leaves it to the game, as
+  before. Airships have no door: unchanged.
+
+**Fixed**
+
+- The run's sound listeners no longer silence each other. The agent keeps one list of sounds a
+  connection listens for, and each part set its own: once the team we lead listened for requests, the
+  farm's "out of range" sound (1.2.3-dev) was never heard again. They now listen together
+  (`engine/listening.py`), and a script's `sound_wait` listens for its own on top of them and leaves them
+  in place after.
+
+**Use only the skills of page 1** (untested in game: the tests use a pretend game)
+
+- A player never uses skill page 2, but saw the bot turn to it, a loss of time while farming. New box in
+  Character settings, Fighting: **Use only the skills of page 1 (never turn to skill page 2)**, unticked by
+  default. Ticked, the skills on page 2 are left alone - no fight, trip or guard uses them, so the page is
+  never turned there; the log names them once - and the empty keys the bot fills are those of page 1 only
+  (a heal, shield, dispel or buff it needs, or the teleport skill, that is only on page 2 goes on an empty
+  key of page 1; attack skills are never moved). The Keyboard Manager still sets both pages of a keyboard
+  profile, and leaves page 1 shown. Reset the fighting settings and Copy from another character carry it
+  too.
+
+**A boss that keeps coming back: the bot farms the wait, and the player chooses** (untested in game: the
+tests use a pretend game)
+
+- Before, the bot walked to the door past every monster, then stood by it doing nothing for the whole
+  wait, again and again while the boss stayed. Now it fights the monsters it meets on the way to the door
+  (none close to a boss, ten fights or two minutes at most, then straight out), and farms the map it waits
+  on, within 40 steps of where it came onto it. A trip to town for the bag, the drop time and the farm's
+  own end (minutes, kills) work there as on the farm, and the results count that map's kills for it.
+- The map waited on is farmed only when its monsters are no stronger than the farm's: never a town; not a
+  map the map data says has monsters stronger than both the farm's and the character's level + 5; and no
+  monster with more max HP than half again the most of what the farm chose to fight (an elite that attacked
+  us doesn't count; one that attacks us is always fought). A boss of that map that comes close is walked
+  away from. With nothing fought yet, the bot waits as before. Between two doors to leave by, one to a map
+  it may farm is taken if hardly further.
+- New **Bosses** group in Advanced settings, Fighting: **Leave the map for a while when a boss keeps coming
+  back** (on), how many walk-offs within 5 minutes before leaving (3; 0 leaves at once), the first wait
+  away (60 seconds) and the longest it doubles up to (300 seconds), and **Fight on the way out and farm the
+  map waited on** (on). With leaving off, the bot keeps away from the boss on the map and farms on.
+- A long wait now doubles too: the wait starts over 15 minutes after coming back, not after leaving.
+- **Tell the chat of each boss seen**: four boxes in the same group, one a room - Team, Gang, International,
+  Global (none ticked by default). Each boss that comes into sight is told to every ticked room, in
+  English whatever the bot's language: "Death Worm (a boss) on Wolf Prairie at 105, 100". Once a boss, and
+  once every 10 minutes a map at most; the log says what was sent. A character in no gang sends nothing to
+  the Gang chat, and the log says so, as it does for an international room not joined. The game takes a
+  Team line even without a team, which then goes nowhere.
+
+**The game's "out of range" sound stops the attack** (untested in game: the sound was measured live)
+
+- When an attack key is pressed at a monster the game finds out of range, it plays a short sound, again
+  at every refused press: the "beep, beep, beep" a player hears, measured with the selected monster at 20.4
+  to 22.5 yards for a 20-yard skill, as it moved away after a fight broke off.
+- The farm now listens for that sound. Heard, the bot stops pressing at that monster, leaves it alone for
+  3 seconds and goes to the nearest one, during a fight and for the shots on the way alike. The log says
+  it once a monster. An older agent without sounds changes nothing.
+
+**Character chain: several characters farm one after the other in one game** (untested in game: the
+tests use a pretend window and games)
+
+- Run, Character chain (Ctrl+Shift+C): characters in order, each with one of your plans or its Autopilot
+  day, and what happens at the end (stay logged in, or close the game). No limit on the number.
+- Start the chain takes the first character not done today (the game's day). Another character in the
+  game is logged out first with Switch account; the chain's character is logged in by itself. A run that
+  ends by itself marks its character done and the next one comes; Stop ends the chain; a failed run goes
+  on to the next (twice at most per character); a lost game is opened again and the chain waits for it.
+  A character done with more than 10 minutes of drop time left is done again once the others are, at
+  most twice a day. The after-stop action doesn't apply between characters.
+- New private message command `next`: this character is done, the next one comes. `quit game` stops the
+  chain too.
+
+**Talents for farming** (untested in game: the tests use a pretend talent master; the menu was read live)
+
+- Character settings has a Talents page: **Change the talents for farming** (off by default), the talents
+  to farm with, and **Put the usual talents back when the run ends in a town with a talent master**,
+  with the usual ones. A button ticks the talents that are on now in both lists.
+- Before a run sets out, the talents on are read from the game. Only when they differ does the bot go to
+  the nearest talent master (a city officer, such as Chancellor Bren or Guard Captain Suke), there and
+  back to the first farming map. There it switches only the talents that differ in Reset Talents, submits,
+  confirms, and checks the result. A reset costs 200 arnebia for every talent point the talents put on
+  take, even when nothing changes, so talents that are already right are never reset. Too few talent
+  points or arnebia changes nothing, and so does a talent master that can't be reached.
+- When a farming run ends by itself in a town with a talent master, the usual talents go back on, after
+  the After farming list. There is no trip for that.
+
+**Medals for farming** (untested in game: the tests use a pretend game; the way medals are changed was
+read live)
+
+- Character settings has a Medals page: **Change the medals for farming** (off by default), the medals to
+  farm with, and **Put the usual medals back on when the run ends, wherever it ends**, with the usual
+  ones. Medals are kept by their id, and the Contribution Medals, which all share a name, show their bonus
+  once a run has read it with the details key.
+- Before a run sets out, each ticked medal not worn is put on (one of its kind comes off by itself, as by
+  hand), then the worn medals not ticked come off. Each medal waits for its own cooldown of about 10
+  seconds while the others are changed, and every change is checked. No NPC and no cost.
+- When a farming run ends by itself, the usual medals go back on, wherever it ended.
+- The agent can wear or take off an equipment piece (agent 81, `gearwear <uid> on|off`), as the bag's
+  equipment tab does. Restart the game once after updating.
+
 ## 1.0.14
 
 This version comes with game agent 80. Uncle Farmer offers it when it starts: close your games

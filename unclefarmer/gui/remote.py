@@ -34,9 +34,10 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 UI_WAIT = 30.0                      # seconds a tool waits for the window's thread
 CONFIRMED = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "gather", "dungeon", "lose_xp",
-             "restock", "sell_collection", "sell_shards", "clean_bag"}   # jobs that spend, sell or throw away
+             "restock", "sell_collection", "sell_shards", "clean_bag",
+             "buy_collection"}   # jobs that spend, sell or throw away
 CHECKABLE = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "bounties", "gather", "dungeon",
-             "lose_xp"}
+             "lose_xp", "buy_collection"}
 CHANNEL_NUMBERS = {"global": 0, "map": 1, "nearby": 2, "gang": 3, "team": 4, "international": 5,
                    "private_channel": 6}
 OFF_LIMITS = {"mcp_control", "mcp_raw_agent"}     # only the player changes who may control the bot
@@ -579,11 +580,77 @@ class RemoteControl:
         return answer or "Started.", {"pid": pid, "running": run.title}
 
     def t_stop(self, args: dict[str, Any]) -> Result:
+        from .mainparts.runs import stoppable
         pid = self.pid(args)
         if self.run_on(pid) is None:
+            if self.ui(stoppable, self.w, pid):      # a character chain or arnebia transfer between two runs
+                self.ui(self.w.stop, pid)
+                return "Stopped the character chain or arnebia transfer on game %d." % pid, None
             return "No bot is running on game %d." % pid, None
         self.ui(self.w.stop, pid)
         return "Stopping game %d's run (it ends the safe way; wait_for_run waits for it)." % pid, None
+
+    def t_character_chain(self, args: dict[str, Any]) -> Result:
+        """Run, Character chain: the saved rows, what is going, start on a game, stop."""
+        from ..engine import chain
+        action = str(args.get("action") or "status")
+        if action not in control.JOB_ACTIONS:
+            raise ToolError("action is status, start or stop.")
+        if action == "start":
+            pid = self.pid(args)
+            return self.ui(self.w.start_chain, pid), {"pid": pid}
+        if action == "stop":
+            return ("Stopped the character chain." if self.ui(self.w.cancel_chain) else
+                    "No character chain is going."), None
+        rows, end = chain.load()
+        done = chain.done_today()
+
+        def going() -> dict[str, Any] | None:
+            st = getattr(self.w, "chain_state", None)
+            if st is None:
+                return None
+            return {"pid": st.pid, "phase": st.phase,
+                    "character": settings.profile_display(st.current.profile) if st.current else None}
+        now = self.ui(going)
+        listed: list[dict[str, Any]] = [{"character": settings.profile_display(r.profile), "profile": r.profile,
+                                         "do": r.do, "plan": r.plan, "done_today": r.profile in done} for r in rows]
+        data: dict[str, Any] = {"rows": listed, "end": end, "going": now}
+        if not rows:
+            return "The character chain is empty: the player sets it up in Run, Character chain.", data
+        names = ", ".join(str(d["character"]) + (" (done today)" if d["done_today"] else "") for d in listed)
+        state = ("Going on game %d: %s, %s." % (now["pid"], now["character"] or "between two characters",
+                                                now["phase"] or "starting") if now else "Not going.")
+        return "%d characters (%s); at the end: %s. %s" % (len(rows), names, end, state), data
+
+    def t_arnebia_transfer(self, args: dict[str, Any]) -> Result:
+        """Tools, Arnebia transfer: its settings and totals, start (spends: confirm), stop."""
+        from ..engine import transfer
+        action = str(args.get("action") or "status")
+        if action not in control.JOB_ACTIONS:
+            raise ToolError("action is status, start or stop.")
+        if action == "start":
+            if args.get("confirm") is not True:
+                raise ToolError("The transfer spends the payer's arnebia (some is lost on the way): it needs "
+                                "confirm=true. Ask the player first.")
+            pid = self.pid(args)
+            return self.ui(self.w.start_transfer, pid), {"pid": pid}
+        if action == "stop":
+            return ("Stopped the arnebia transfer." if self.ui(self.w.cancel_transfer) else
+                    "No arnebia transfer is going."), None
+        cfg = transfer.load_settings()
+        if not cfg["payer"] or not cfg["receiver"]:
+            return "Not set up: the player chooses the payer and main character in Tools, Arnebia transfer.", cfg
+        st = transfer.load_state(transfer.pair_key(cfg["payer"], cfg["receiver"]))
+        job = self.ui(lambda: getattr(self.w, "transfer_job", None))
+        data = {"payer": settings.profile_display(cfg["payer"]), "main": settings.profile_display(cfg["receiver"]),
+                "spent": st.spent, "received": st.received, "pieces": st.pieces, "laps": st.laps,
+                "over": st.over, "note": st.note, "going_on_game": job.pid if job else None,
+                "half": job.side if job else None}
+        text = "%s to %s: %d spent, %d received, %d pieces, %d laps%s. %s" % (
+            data["payer"], data["main"], st.spent, st.received, st.pieces, st.laps,
+            " (over: %s)" % st.note if st.over and st.note else (" (over)" if st.over else ""),
+            "Going on game %d." % job.pid if job else "Not going.")
+        return text, data
 
     def t_stop_all(self, args: dict[str, Any]) -> Result:
         self.ui(self.w.stop_all)

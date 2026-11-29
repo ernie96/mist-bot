@@ -53,9 +53,10 @@ selection from the log's menu to copy it.
 
 The menu bar has:
 
-- **File:** Settings, the log and results folders, and Exit.
+- **File:** Settings, Keyboard shortcuts, the log and results folders, and Exit.
 - **View:** the three tabs.
-- **Game:** mute and unmute this game or every game, and Open another game window.
+- **Game:** mute and unmute this game or every game, select the next or the previous game, speak
+  the selected game's status, bring it to the front, and Open another game window.
 - **Messages:** Private messages, Chat, and Let everyone get replies again.
 - **Plans:** New plan, New script, Edit, Duplicate, Delete, and Import or export plans.
 - **Help:** the guides, keyboard shortcuts, script commands, commands for trusted players, Check
@@ -91,6 +92,9 @@ Once an hour while farming, the log says where the time went: searching, walking
 selecting, fighting, resting, town trips. Few kills an hour with a lot of searching means the spot
 is crowded, or its movement setting suits it badly.
 
+The Pause key starts or stops the bot from anywhere, even while you play. It and every other key
+can be changed (see "Keyboard shortcuts").
+
 Everything the bot did is also written to the program's `logs` folder, one file per day, and a
 crash keeps its traceback in `errors.log` beside it. Settings, Logging chooses how much goes into
 those files and how big they may grow before the oldest are dropped; the Log tab always shows the
@@ -103,6 +107,12 @@ failed at. `teardown.log` does the same for each close: stopping the bots (one t
 within 5 seconds is noted), the message and chat readers, the hotkeys and the timer, then "closed".
 If Uncle Farmer won't open, or hangs while closing, these two files say where. They are written
 whatever Settings, Logging says, as `errors.log` is, and rotate the same way.
+
+### The game's numbers the bot has seen
+
+The game names everything by a number: each item, monster, skill and talent. Uncle Farmer is moving to these numbers, which don't change with the game's language, instead of the names. The game keeps no list of them, so the bot notes the ones it sees while it works in `profiles\_learned_ids.json`: an item's number and English name (a shop's also gives its price and description), a monster's number, name, maps and most HP, and skill, profession and talent numbers with their class.
+
+Nothing about you is in it: no character, no player, no pet's name, no chat, no position. It stays on your PC; nothing is sent. If you send it to the developers (in a GitHub issue or the players' group, for example), its numbers go into the table that comes with the bot, so every player's bot knows them.
 
 ## Plans
 
@@ -157,7 +167,10 @@ The game's drop time resets at 00:00 GMT (05:00 in Pakistan). Farming past that 
 day's drop time, so every run stops at a set time of your computer's clock, whatever the plan says
 and whatever the bot is doing, and ends where its plan says. No run starts between that time and the
 reset. The time is in File, Settings, Farming day; by default it is the reset minus 10 minutes
-(04:50 in Pakistan), to leave time to get away from the monsters.
+(04:50 in Pakistan), to leave time to get away from the monsters. Only killing monsters on public maps spends drop time, so the daily stop is only for runs that
+farm public maps (a plan, or a script with a `farm` line). The Dungeons tool, a script that only
+runs dungeons or gathers, and the Tools menu run at any hour. Inside a dungeon, the daily stop waits
+until the game moves the character out.
 
 ### Autopilot: the whole day in one window
 
@@ -174,6 +187,33 @@ The two lists are the same ones as **Character settings → Triggers**: change t
 - **Start:** only when you press **Start the day**, or every day at the time you write (HH:MM, this computer's clock). The daily start is an ordinary schedule in **Run → Schedules**; choosing "Only when I press Start" again takes it away.
 
 **Save** keeps the choices; **Start the day** saves them and starts the day on that character's game now.
+
+### Character chain: several characters in one game
+
+**Run → Character chain** (Ctrl+Shift+C) lists characters that farm one after the other in the same game,
+in order. For each one you choose what it does: one of your plans, or its Autopilot day (its Before
+farming list, its farming and its After farming list, as Run, Autopilot has it). Only characters whose
+account the bot knows can be added: log in to each one once by hand. Characters can be on the same account
+or on different ones.
+
+**Start the chain** works in the game selected in the Games list. The bot takes the first character not
+done today (the game's day, 00:00 GMT to 00:00 GMT). When another character is in the game, it logs that
+one out with the setting menu's Switch account, as a player does, and the chain's character is logged in
+by itself, as for a schedule. Then its plan or its day runs.
+
+- **A run that ends by itself** (the plan done, the drop time used up, the next level, the daily stop):
+  the character is done for today, and the next one comes.
+- **Stop**, **Stop every bot**, or `stop` or `quit game` by private message: the whole chain stops.
+- `next` by private message: this character is done for today, and the next one comes.
+- **A run that fails** (an error, an account the game doesn't have): the character isn't marked, and the
+  chain goes on. After two failures it is left out of this chain.
+- **A game lost** during a run is opened again and the run carried on, as always; the chain waits for it.
+- **A character done with more than 10 minutes of drop time left** (its plan ended early) is done again
+  once all the others are, at most twice a day.
+
+**At the end of the chain**: stay logged in on the last character, or close the game. The setting
+**After farming stops automatically** (close the game, shut down) doesn't apply between characters of
+a chain. **Let every character farm again today** clears the day's marks.
 
 ### A lost game, and runs that didn't finish
 
@@ -328,6 +368,76 @@ A kill, a trip away or a long pause starts the count again, and it never applies
 Advanced, Fighting, "When nothing is killed for a while, try elsewhere, then stop" sets the minutes
 or turns it off.
 
+**The Bosses tab.** Character settings has a Bosses tab (it was a group at the bottom of Advanced,
+Fighting). Keeping away: keep away from bosses and the steps to keep (40); leave the map for a while
+when a boss keeps coming back (ticked); how many walk-offs within 5 minutes before leaving (3; 0
+leaves at once); the first wait (60 seconds) and the longest it doubles up to (300); fight on the
+way out and farm the map waited on (ticked); leave demonized elites alone. While it waits away, the
+bot farms the other map within 40 steps of where it came in, never in a town, never on a map whose
+monsters the data says are much stronger, and never a monster with more HP than half again the most
+it fought on the farm. When the game tells the server that the boss died, the bot goes back at once.
+
+Telling other players: tick the Team, Gang, International or Global chat to have each boss seen told
+there (none ticked to start with), as one English line such as "Death Worm (a boss) on Wolf Prairie
+at 105, 100", or your own line, where `%boss%`, `%map%` and `%pos%` are filled in. Each boss is told
+once, and one map at most every 10 minutes.
+
+**Leaving a cable car.** The bot walks to the cabin's door on the side the car is going and steps
+out at the game's arrival sound, about 12 seconds after boarding, instead of waiting about 10
+seconds more for the game to put it out. An older agent that can't hear sounds tries the door once,
+15 seconds after boarding.
+
+### Talents for farming
+
+The **Talents** page of a character's settings lets the bot farm with other talents than the usual ones,
+for a character that plays with another talent tree the rest of the time. Nothing changes until you tick
+**Change the talents for farming**.
+
+- **Talents to farm with:** the learned talents, from the last scan; "(on now)" marks the ones on. Tick the
+  ones to farm with. The gang's talents, such as Brutal, are in the list too: the talent master switches
+  them like the others, and they count in the price. One that isn't ticked is switched off.
+- **Put the usual talents back when the run ends in a town with a talent master:** and tick them in
+  **Usual talents**.
+- **Tick the talents that are on now, in both lists** fills both lists from the last scan (press **Scan now**
+  on the Overview page first if the talents changed since).
+
+Before a run sets out, the bot reads the talents that are on, which costs nothing. When they aren't the
+ones ticked, it goes to the nearest talent master, there and back to the first farming map, even when the
+run starts on that map. The talent masters are the city officers, such as Chancellor Bren in Giant rock
+City or Guard Captain Suke in Tulip City. There it chooses **Reset Talents**, switches only the talents
+that differ, then **submit** and **Confirm**, and checks that the talents are on. It says what the reset cost.
+
+The game charges 200 arnebia for every talent point the talents put on take, at every reset, even one
+that changes nothing. A reset of 183 points costs 36,600 arnebia. So the bot never resets talents that are
+already right. Before submitting, it also checks that the character has the talent points and the
+arnebia for them, and changes nothing otherwise. A ticked talent the character hasn't learned is left
+out. If no talent master can be reached, the run farms with the talents as they are.
+
+When a farming run ends by itself in a town whose talent master is on that map, after the After farming
+list, the bot puts the usual talents back. It never makes a trip just for that: a run that ends elsewhere
+leaves them, and says so. The next run puts the farming talents on anyway.
+
+### Medals for farming
+
+The **Medals** page works the same way for medals, which cost nothing to change and need no NPC. Nothing
+changes until you tick **Change the medals for farming**.
+
+- **Medals to farm with:** every medal of the character, worn or in the bag, from the last scan. The ticked
+  ones are worn while farming, and the others come off.
+- **Put the usual medals back on when the run ends, wherever it ends:** and tick them in **Usual medals**.
+- **Tick the medals worn now, in both lists** fills both lists from the last scan.
+
+Before a run sets out, the bot puts on each ticked medal that isn't worn. A medal of a kind already worn
+takes that one's place, as the game does by hand: one Contribution Medal, one star medal, one medal of
+each other kind. Then it takes off the worn medals that aren't ticked. Each medal waits about 10 seconds
+after its own last change, so the bot changes the others meanwhile. Every change is checked. When a farming
+run ends by itself, after the After farming list, the usual medals go back on, wherever the run ended.
+
+All Contribution Medals have the same name. Only their bonus tells them apart, so a run reads each one's
+bonus once, with the details key, and the lists show it afterwards: "Contribution Medal (plus: When
+attacked critical hit resistance increase 3)". This needs the agent that comes with this version: restart
+the game once after updating.
+
 ## The bag
 
 Character, Bag and supplies (Ctrl+B):
@@ -338,6 +448,12 @@ Character, Bag and supplies (Ctrl+B):
   Gem Maker.
 - **Other items:** Keep, Store, Sell or Throw away.
 - **Supplies:** which potions and food are refilled, and from where.
+  The list offers a row for each thing the character uses (its red and blue potions, the pet's
+  potions and food with a pet ticked, a toolbox, and any other supply on a hotkey), unticked until
+  you tick them, with amounts that suit their cost (refill at / fill up to): your potions 30 / 200,
+  the pet's potions 20 / 100, pet food 3 / 30, toolboxes 1 / 5, pliers 10 / 50, anything else
+  5 / 20. An item no shop sells is offered from the storehouse only. Sunset City's pharmacist has no
+  Large potions, and the bot doesn't go there for them.
 - **Full bag:** what happens when the bag is full. (Stopping when the day's drop time runs out is
   in Character, Settings, Fighting, with the next level.)
   Full means full: the bot farms until the load reaches its limit (or stops rising just under it
@@ -441,6 +557,10 @@ On a busy map, a monster another player stands nearer to is often gone before yo
 when two monsters are about as far the bot takes the one nobody else is closer to: one another
 player is nearer to counts as 15 steps further away.
 
+When an attack is pressed at a monster the game finds too far away, the game answers each refused
+press with a short sound. At the first one the bot stops pressing at that monster, leaves it alone
+for 3 seconds and goes to the nearest one, and the log says so once for that monster.
+
 ### Potions and deaths
 
 When the last red or blue potion is used, the run stops and ends at its end place (Character,
@@ -497,6 +617,17 @@ their combos whenever the skills they name are on your keys. The run's log lists
 Untick "Use the combos of the activated talents" (Character, Settings, Fighting) to fight without
 them.
 
+### The Assassin
+
+The Assassin has an order of its own, worked out from its skill and talent texts:
+
+- **Getting there:** the Assassin walks up to the monster itself (with **Attack style** on Automatic): its first hit is then Kidney Strike, not the base attack pressed all the way in. A walk to a monster more than 12 yards off starts with **Shadow Steps** when it is ready. From 8 to 20 yards, **Leap Gouge** teleports it beside the monster - only when nothing is hitting it, since a hit breaks the 2.5-second channel, and only with combos to spend in the window it opens.
+- **The critical window:** Kidney Strike and Leap Gouge give 100% critical hit for 10 seconds (they share their cooldown). Relentless Slash gives its 8 combos back on a critical hit and hits 30% harder each time, so the bot presses it again and again through the window. Kidney Strike is used only with at least 8 combos to spend in it, and not on a lone monster about to die (the window is on you, so another monster nearby takes the rest of it).
+- **Piercing Shriek** (+50% critical hit for 2 minutes) is kept up: while it is down, the combos are saved for it instead of being spent at 8. A full bar is always spent, and if the bar doesn't reach 20 within 20 seconds the bot spends for 20 seconds before saving again.
+- **Then:** Fan of Knives (no combos) on two monsters or more; Relentless Slash while Piercing Shriek is up or its bonus is building, else Rapid Sting; Puncture and Slit Throat on a long fight; Blade Fury Dance (20 combos for one sweep) only on four monsters or more.
+
+Skills set to **whenever ready** still go first, and skills set to **never** are left out. Without the accumulation-points key (T), nothing is saved for Piercing Shriek.
+
 ### Empty keys
 
 When a run starts, the skills above and the items the bot uses (the chosen potions, the toolbox,
@@ -511,6 +642,12 @@ bot says so and puts them on an empty hotkey between fights. With no empty hotke
 from the backpack between fights. With no empty skill key, the bot can't cast the skill at all (the
 game only casts skills from skill keys), so it says which ones it is missing and which of your keys
 repeat a skill that is also on another key, for you to decide. Turn it off on the Fighting page.
+
+**Skill page 2.** The bot uses both pages of skill keys. If you never use page 2, tick "Use only the
+skills of page 1 (never turn to skill page 2)" in Character, Settings, Fighting (off to start with).
+The skills on page 2 are then never used, the keys the bot fills are on page 1 only (a heal, shield,
+dispel, buff or teleport skill only on page 2 goes on a free key of page 1, else the bot says what is
+missing), and attack skills are never moved: put the ones you want on page 1.
 
 ### Repairs
 
@@ -549,7 +686,11 @@ HP hasn't fallen for 6 seconds. With the pet out of sight or no HP reading, noth
 
 Right-click a logged-in character and choose **Tools → Keyboard Manager**. Select **Capture current keys** to load the game's two combat skill pages, profession skills, number-row item slots, and quick phrases. Enter a name and choose **Save profile**. Use **New profile** to start with an empty draft, or enter a different name to save a copy.
 
-Use **Edit binding** on each tab to change a slot. **Toggle preparation** on a bound self-buff or shield to cast it on yourself when the profile is applied. A slot marked **Leave unchanged** keeps its current game binding. An item needs to be in the bag when the profile assigns it to a new slot.
+Use **Edit binding** on each tab to change a slot. **Toggle preparation** on a bound self-buff or shield to cast it on yourself when the profile is applied. A slot marked **Leave unchanged** keeps its current game binding. The **Number keys** tab holds items, fusion beasts and pets, as the game's number keys do.
+
+**Shared with** decides who has the profile: **This character only**, **Every Elf character** (every character of its class; Elf here) or **Every character**. A shared profile shows in the Keyboard Manager of each of those characters, so a new character gets its keys back in one go. When two have the same name, the character's own comes first, then its class's, then everyone's.
+
+Applying puts on what the character has and names the rest at the end: a skill it hasn't learned, an item missing from the bag, a fusion beast or pet it doesn't own, a key the game didn't take. Skills are found by the game's own number (the same for every character of a class, whatever the skill's level), else by name. Fusion beasts and pets are each character's own, so on another character they are found by name; a pet by its exact name, the name you gave it included.
 
 Choose **Apply profile** while out of combat and with game menus closed. For automation, add **Apply keyboard profile** under **Character settings → Triggers → Before farming** or **After farming**. The Before farming list can be skipped if you start on the farming map. Use that tab's checkbox to control when it runs. Schedules can run either trigger sequence or a saved script with a `keyboard_profile` command. Place that command at the point where your script needs a different layout.
 
@@ -780,6 +921,12 @@ reached by going up past the top.
 
 ### Dungeons
 
+**Gathering notes.** A run started inside a gang's gathering area gathers there until the session
+ends, then goes on. "Put it in the Storehouse instead of selling it" (Selling tab) takes what is
+gathered to the nearest storehouse wherever the bot would sell it; what doesn't fit stays in the
+bag. Any action key stops gathering, so the bot never presses anything on a skill that is still
+gathering, and starts gathering again right after a potion, a pet command or a fight of its own.
+
 Tools, Dungeons (Ctrl+Shift+G) runs the experience cave a character can enter once a game day:
 Spider cave (level 40, entered at water curtained cave), Scorpion Cave (level 60, thousand miles of
 rivers), the Bottomless pit (level 80, Valley of Luxuriant forests; not tested yet) or the White
@@ -787,6 +934,14 @@ Bone Cave (level 90, ancient Sealed Land, reached by cable car). The game lets e
 one of them a day, not one of each. The visit gives 15 minutes inside; the aim is as many kills as
 those minutes give. A dungeon run started while the character is already inside one of the caves
 hunts on until the game moves it out. When the day's visit is already used, the bot says so.
+
+**Never out of a dungeon by the bot's own doing.** Leaving a dungeon yourself loses the day's visit,
+so when the bot finds the character in one with somewhere else to go (a run started inside, a tool,
+the Before or After farming list, the end of a run), it farms the dungeon until the game moves the
+character out, then goes on. When your own treasure chest is there at the end, it opens it to go
+out. After 2 hours still inside, the run stops there. A wedding hall is never left either: its NPC's
+gift would be lost. Walk to, following a team leader and coming to a player who called are not
+affected.
 
 - **Caves tab:** choose the cave, or "The highest cave my level lets in" (the default). Below it
   the window says whether this character has had its cave today. A cave above your level isn't
@@ -844,6 +999,87 @@ one question names the lots and the gold coins in all, and nothing is bought bef
 Lots in their first hour on display are never bought, "Spending limit" stops the buying before
 more would be spent, and "Check only" says what it would buy. "Save as CSV" writes the results to
 a file. In a script: `market` (see the script guide).
+
+"Search my whole list" looks for every item of My list in one go, each with its own "Most a unit",
+reading each category once, cheapest first. A purchase the bot can't be sure went through stops the
+buying, and a lot the game refused with "you act too fast" is tried again.
+
+### Buying collection items
+
+**Tools, Buy collection items** (Ctrl+Shift+L) buys collection items at the player market by itself: the fish, ore and herbs gathering brings, which the town's fish, ore and herb buyers take for arnebia.
+
+Choose:
+
+- **Items to buy**: tick them in the list (what the buyers take), or type other names, separated by commas, as the game writes them. A name is a whole name: "Milkfish" never buys a "Flying Fish".
+- **Most gold coins a unit**: a lot that costs more is never bought.
+- **Items a day, at most**: the game allows 500 a day. The count starts again with the game's day, at 00:00 GMT, and is kept for each character. **Bought today** shows it, and you can correct it (after buying by hand, for instance).
+- **Sell the collection to the town's buyers when done**.
+- **When the bag is too heavy**: stop buying, or sell the collection to the buyers and buy on (five times at most).
+
+The bot walks to the nearest marketplace and reads the collections in price order, cheapest first. It buys every lot of your items, all of it or what is left of the day's count, until a lot of your items costs more than your most a unit (every later lot costs as much or more), the day's count is reached, or the list ends. Lots in their first hour on display can't be bought yet, and are passed over. What arrives is counted from the bag.
+
+It stops at once when the game says the day's collection items are all bought, or that there aren't enough gold coins; a lot that can't be had (gone, or new on display) is passed over, and ten in a row end the run. **Check only** buys nothing and says what it would buy.
+
+It is also in the Before and After farming lists, and a script runs it with `buy_collection` (`buy_collection check` to only look).
+
+### Arnebia transfer
+
+**Tools, Arnebia transfer** (Ctrl+Shift+T) moves arnebia from a character made for paying (the
+**payer**) to your **main character** of the same account. The game has no way to give arnebia from
+one character to another, so it goes through equipment, at a loss you accept:
+
+1. The payer buys a piece of equipment from the Weapon Merchant (or the Armor Merchant), enhances
+   it at the Forger with Enhance Crystals it makes from shards (bought at the Shard Broker when the
+   bag has none), and puts it in the **Soul Storehouse** of Giant Rock City. Enhancing binds a piece
+   to the soul, and the Soul Storehouse is the one place an account's characters share such pieces.
+2. The main character takes those pieces out, breaks them down at the Blacksmith (one crystal for
+   each enhancement level), breaks the crystals into shards at the Gem Craftsman and sells the
+   shards at the Shard Broker.
+
+That is one lap; the bot does lap after lap, one character after the other in the game selected
+when it starts (Switch account between them, each logged in with its saved account), until the
+payer can't pay for another piece. Then it says what the payer spent, what the main character
+received and how much was lost on the way.
+
+In the window:
+
+- **The payer** and **the main character**: two characters of the same account whose account the
+  bot knows (log in to each one once by hand).
+- **The piece to enhance**: the best weapon for the payer by default, the one of the highest level
+  its class can use (from its last scan: Character, Scan now). A level 30 piece takes Level 2
+  crystals: it moves about three times more a lap than a level 15 one, and loses a little less.
+- **Enhance each piece to**: +1 to +5, +5 by default. Each level gives one crystal back; from +3 a
+  failed try takes a level away (and says nothing), so the bot reads the piece's level after each
+  try. No rune is ever used: a rune the Forger's page shows ticked is taken off first.
+- **Pieces bought in a lap, at most**, and **Arnebia the payer always keeps**. A piece is bought only
+  when the arnebia also pays for enhancing it (and the ones already bought), on average.
+- **Where the payer's Forger and Gem Craftsman are**, and **the main character's Gem Craftsman**:
+  the nearest city's, the character's own gang's (cheaper), or another gang's by name.
+- **Each piece, on average** says what one piece costs the payer and what reaches the main character.
+- **Where the transfer is** shows what is in hand and the totals so far. **Start the totals again**
+  sets the totals back to zero (what is in hand stays and is handed over).
+
+Nothing of the main character's is touched: only the pieces the transfer bought (by their own number
+in the bag), the storage numbers that appeared after its own deposits (the Soul Storehouse also lists
+every piece your account keeps there; when two new ones of that name appear at once, none is taken for
+the transfer's and the bot says so), and the crystals and shards those pieces gave (by count). On the
+payer's side, the crystals and shards already in its bag are used first, before any are bought; the
+totals count arnebia only.
+
+Until the Forger has taken a piece from the payer once, only one is bought: a piece it refuses (the
+class) would be worth 500 at the merchant. Pieces still at +0 when the arnebia runs out stay with the
+payer and are finished at the next Start. A payer whose class the bot doesn't know yet (Character,
+Scan now) buys nothing until you scan it or choose the piece.
+
+The lap's place is saved after every step, and each action is noted just before its last choice: a
+stop in between (Stop, a lost game) is settled from what the bag and the storage show at the next
+start, so no piece bought is ever forgotten. **Stop** stops the transfer, between two halves too, and
+**Start** carries on where it was. When the merchant says it sells no more for now, the payer goes on
+half an hour later (at most four times in a row).
+
+The Soul Storehouse has 30 places, your account's own pieces included. When it is full, the bot says so
+and the pieces that didn't fit wait in the payer's bag for the next lap; from then on a lap buys no
+more pieces than there are free places. Free some places there to move more at once.
 
 ## Walking
 
@@ -981,11 +1217,40 @@ kills, 4,183 contribution, 12,000 experience". The drop time is left out until t
 the character sheet. Damage and loot are in the Results window. The records are in the
 results folder, one file per character.
 
+## Keyboard shortcuts
+
+File, Keyboard shortcuts lists every action of the menus, with its keys and where they work: only in
+Uncle Farmer, in Uncle Farmer and in the games only, or everywhere (even in the game and in any other
+program). Select one, type its keys in Keys (Ctrl+Shift+R, F7, Shift+Pause; empty for none) and
+choose Works, or press "Press the keys..." and press them; Escape there changes nothing. The Note
+says what to know about the keys chosen. "Default for this one" and "All the defaults" put the bot's
+keys back. Nothing is kept until Save. Out of the box Pause and Shift+Pause work everywhere and the
+rest only in Uncle Farmer.
+
+The same settings are in `shortcuts.txt` beside `settings.json`, one line an action
+(`game_next = F11 = games`; `global`, `games`, `inapp`, or `none` for no key). A line that can't be
+used is said in the Log tab at start, and that action keeps its default.
+
+Rules: a letter, digit, Space, arrow or Insert/Delete/Home/End/PageUp/PageDown needs Ctrl; F1 to F24
+and Pause can be used alone; Ctrl+Alt with a letter is refused (AltGr on many keyboards); Ctrl+C,
+Ctrl+V, Ctrl+X, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+Insert, Ctrl+Tab, Ctrl+PageUp, Ctrl+PageDown, F10,
+Shift+F10, Alt+F4 and Ctrl+F4 are kept for every window; two actions can't share a key.
+
+A key that works everywhere is taken away from every other program while Uncle Farmer runs, NVDA
+and the game included, so choose keys nothing else uses. When another program holds the key,
+Windows refuses it and the Log tab says so. Such a key acts on the game in front when it is one of
+yours, else on the game selected in the list. The Game menu's "Select the next game", "Select the
+previous game", "Speak the selected game's status" and "Bring the selected game to the front" have no
+key until you give them one.
+
 ## The game's own voice
 
 While a bot runs, the game's speech is muted so you can use the computer (sounds still play): every
 line, the combat announcer's damage numbers too, whichever voice the game uses (screen reader, SAPI
-or its own voices). Settings chooses: while a bot runs, always, or never.
+or its own voices). File, Settings, Speech and language chooses: while a bot runs, always,
+never, or whenever its window isn't in front (each game talks only while its window is in front,
+for playing with several games open). Character settings, Overview, "Mute this character's game's
+own speech" can override it for one character.
 
 By hand, Ctrl+M mutes the game selected in the Games list and Ctrl+U lets it talk again, each game
 on its own (the Game menu also has Mute every game and Unmute every game). A run that ends keeps a

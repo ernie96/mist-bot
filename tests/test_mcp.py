@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -451,6 +452,82 @@ def test_copy_character_settings_copies_the_parts_asked_for(piped: Callable[[Win
     assert p["attack_gap"] == 0.9 and p["team_heal"] is True
     assert p["bag_rules"]["Bear Claw"]["action"] == "throw"
     assert p["bag_rules"]["Wolf Fang"]["action"] == "sell"                          # added, not replaced
+
+
+class ChainWindow(FullWindow):
+    """FullWindow with the character chain and arnebia transfer the window keeps."""
+
+    def __init__(self, pid: int, character: str, schedules: str) -> None:
+        super().__init__(pid, character, schedules)
+        self.chain_state: Any = None
+        self.transfer_job: Any = None
+        self.chain_started: list[int | None] = []
+        self.transfer_started: list[int | None] = []
+
+    def start_chain(self, pid: int | None = None) -> str:
+        self.chain_started.append(pid)
+        self.chain_state = SimpleNamespace(pid=pid, phase="", current=None)
+        return "Starting the character chain."
+
+    def cancel_chain(self, why: str | None = None) -> bool:
+        going, self.chain_state = self.chain_state is not None, None
+        return going
+
+    def chain_active(self, pid: int) -> bool:
+        return self.chain_state is not None and self.chain_state.pid == pid
+
+    def start_transfer(self, pid: int | None = None) -> str:
+        self.transfer_started.append(pid)
+        return "Starting the arnebia transfer."
+
+    def cancel_transfer(self, why: str | None = None) -> bool:
+        return False
+
+    def stop(self, pid: int) -> None:
+        super().stop(pid)
+        self.cancel_chain()
+
+
+def test_the_character_chain_is_seen_started_and_stopped(piped: Callable[[Window], mcpserver.Bridge],
+                                                        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer.engine import chain
+    monkeypatch.setattr(chain, "CHAIN_FILE", str(tmp_path / "chain.json"))   # set at import, not by conftest
+    me = os.getpid()
+    w = ChainWindow(me, "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    chain.save([chain.Row("Simchar", "plan", "Wolves")], "stay")
+    b = piped(w)
+    got = b.call("character_chain", {})
+    assert got["ok"] is True and got["data"]["rows"][0]["profile"] == "Simchar" and got["data"]["going"] is None
+    assert b.call("character_chain", {"action": "start"})["ok"] is True and w.chain_started == [me]
+    assert b.call("character_chain", {})["data"]["going"]["pid"] == me
+    stopped = b.call("stop", {})                    # between two characters: no run, the chain itself
+    assert stopped["ok"] is True and "chain" in stopped["text"] and w.chain_state is None
+    assert "No character chain" in b.call("character_chain", {"action": "stop"})["text"]
+    assert b.call("character_chain", {"action": "nonsense"})["ok"] is False
+
+
+def test_the_arnebia_transfer_needs_confirm_to_start(piped: Callable[[Window], mcpserver.Bridge],
+                                                    tmp_path: Path) -> None:
+    w = ChainWindow(os.getpid(), "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    b = piped(w)
+    assert b.call("arnebia_transfer", {})["ok"] is True                  # status: not set up, said plainly
+    no = b.call("arnebia_transfer", {"action": "start"})
+    assert no["ok"] is False and "confirm=true" in no["text"] and w.transfer_started == []
+    assert b.call("arnebia_transfer", {"action": "start", "confirm": True})["ok"] is True
+    assert w.transfer_started == [os.getpid()]
+    assert "No arnebia transfer" in b.call("arnebia_transfer", {"action": "stop"})["text"]
+
+
+def test_buying_collection_items_needs_confirm(piped: Callable[[Window], mcpserver.Bridge]) -> None:
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    no = b.call("run_tool", {"tool": "buy_collection"})
+    assert no["ok"] is False and "confirm=true" in no["text"]
+    assert b.call("run_tool", {"tool": "buy_collection", "check_only": True})["ok"] is True
+    assert w.errands[-1][1] == "buy_collection check\n"
 
 
 def test_run_tool_knows_every_job_the_triggers_know() -> None:

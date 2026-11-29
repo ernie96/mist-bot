@@ -251,6 +251,20 @@ def test_start_keeps_the_games_list_server_when_the_agent_lookup_fails(monkeypat
     assert run.profile == settings.character_profile("Hero", 7, "S1")
 
 
+def test_an_unread_server_takes_the_one_saved_server_profile_and_says_why(monkeypatch: pytest.MonkeyPatch,
+                                                                         tmp_path: Path) -> None:
+    monkeypatch.setattr(R, "AGENT_SERVER", 42)
+    run, _, lines, done = make(monkeypatch, tmp_path, agent=42, reply={"server": '{"ok":true,"port":9001}'})
+    monkeypatch.setattr(R, "server_name", stand_in(R.server_name, returning("")))
+    saved = settings.character_profile("Hero", 7, "S1")
+    monkeypatch.setattr(settings, "live_profile", stand_in(settings.live_profile, returning(saved)))
+    run.run()
+    assert done == ["finished"]
+    assert run.profile == saved
+    said = [line for line, _speak in lines if "wasn't recognised" in line]
+    assert said and "9001" in said[0] and "S1" in said[0]
+
+
 def test_farmed_only_for_a_farming_run() -> None:
     run = R.Run("", "", 1, lambda line, speak, run: None, lambda reason, run: None)
     run.bot = as_kind(Bot, types.SimpleNamespace(farmed=True))
@@ -401,10 +415,26 @@ def test_run_asks_you_to_log_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
 
 
 def test_run_blocked_by_the_daily_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    run, links, _, done = make(monkeypatch, tmp_path, plan=(None, "05:00"))
+    run, links, _, done = make(monkeypatch, tmp_path, text="farm map=5121", plan=(None, "05:00"))
     run.run()
     assert "farming is over" in done[0]
     assert links == []
+
+
+def test_a_run_with_no_farm_line_isn_t_held_to_the_daily_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Only killing monsters on public maps spends the drop time: a tool, gathering or a dungeon may
+    run past the daily stop and right before the reset."""
+    for text in ("wait 1", "gem_maker", "gather"):
+        run, links, _, done = make(monkeypatch, tmp_path, text=text, plan=(None, "05:00"))
+        run.run()
+        assert "farming is over" not in done[0] and links, text
+
+
+def test_the_dungeons_tool_isn_t_held_to_the_daily_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    run, links, _, done = make(monkeypatch, tmp_path, text="dungeon", plan=(None, "05:00"))
+    run.kind = "tool"
+    run.run()
+    assert "farming is over" not in done[0] and links
 
 
 def test_run_refuses_when_the_keys_are_unusable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

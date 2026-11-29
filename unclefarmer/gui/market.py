@@ -132,6 +132,7 @@ class MarketFrame(wx.Frame):
         self.status_seen = 0.0
         self.job = ""                            # the job this window started and waits on
         self.told = 0.0                          # the start of the last job whose end was said
+        self.searched: Search | None = None      # the last search this window started (its most a unit)
 
         root = wx.Panel(self)
         outer = wx.BoxSizer(wx.VERTICAL)
@@ -150,6 +151,7 @@ class MarketFrame(wx.Frame):
         self.refresh.Bind(wx.EVT_BUTTON, lambda e: self.start_scan())
         self.search_btn.Bind(wx.EVT_BUTTON, lambda e: self.start_search())
         self.remember_btn.Bind(wx.EVT_BUTTON, lambda e: self.remember())
+        self.list_btn.Bind(wx.EVT_BUTTON, lambda e: self.start_list_search())
         self.stop_btn.Bind(wx.EVT_BUTTON, lambda e: self.host.stop(self.pid))
         self.results.Bind(wx.EVT_LIST_ITEM_CHECKED, self.on_check)
         self.results.Bind(wx.EVT_LIST_ITEM_UNCHECKED, self.on_check)
@@ -202,8 +204,10 @@ class MarketFrame(wx.Frame):
         row = wx.BoxSizer(wx.HORIZONTAL)
         self.search_btn = wx.Button(panel, label=_("&Search"))
         self.remember_btn = wx.Button(panel, label=_("Remem&ber this item"))
+        self.list_btn = wx.Button(panel, label=_("Search my &whole list"))
         row.Add(self.search_btn, 0, wx.RIGHT, 8)
-        row.Add(self.remember_btn, 0)
+        row.Add(self.remember_btn, 0, wx.RIGHT, 8)
+        row.Add(self.list_btn, 0)
         box.Add(row, 0, wx.TOP, 10)
         self.list_age = labeled(panel, box, _("Market list:"), lambda w: wx.TextCtrl(w, style=wx.TE_READONLY))
         row = wx.BoxSizer(wx.HORIZONTAL)
@@ -380,6 +384,17 @@ class MarketFrame(wx.Frame):
                 error(self, _("Choose a category to browse."))
                 return
             s.cat = cat
+        self._launch(s)
+
+    def start_list_search(self) -> None:
+        """Search my whole list: every remembered item at once, each with its own most a unit."""
+        limits = market.list_limits(self.saved["items"])
+        if not limits:
+            error(self, _("My list is empty. Search for an item, or Remember this item, to add one."))
+            return
+        self._launch(Search(kind="list", limits=limits))
+
+    def _launch(self, s: Search) -> None:
         if self.busy():
             return
         market.write_file(market.SAVED_FILE, self.saved)
@@ -387,7 +402,8 @@ class MarketFrame(wx.Frame):
         if not self.run("market search", _("Market search")):
             return                      # refused: the last results stay as they were
         self.lots, self.ticked, self.qty = [], set(), {}
-        self.by_seller = kind == "seller"
+        self.by_seller = s.kind == "seller"
+        self.searched = s
         self.results.DeleteAllItems()
         self.progress.SetValue(_("searching: {what}", what=s.describe()))
         self.nb.SetSelection(1)
@@ -474,9 +490,18 @@ class MarketFrame(wx.Frame):
             self.results.InsertItem(i, "")
             self._set_cells(i, x)
 
+    def most_a_unit(self, lot: Lot) -> int:
+        """The most a unit the lot is bought under: the search's own (my whole list: the item's in
+        my list), never a hidden box's leftover from another kind of search."""
+        s = self.searched
+        if s is None:
+            return self.max_price.GetValue() if "price" in USES[self.kind_now()] else 0
+        if s.kind == "list":
+            return market.limit_for(lot, s.limits) or 0
+        return s.max_price
+
     def orders(self) -> list[Order]:
-        cap_each = self.max_price.GetValue()
-        return [Order(x, 1 if x.equip else max(1, min(self.qty.get(x.id, x.qty), x.qty)), cap_each)
+        return [Order(x, 1 if x.equip else max(1, min(self.qty.get(x.id, x.qty), x.qty)), self.most_a_unit(x))
                 for x in self.lots if x.id in self.ticked]
 
     def start_buy(self, check: bool) -> None:
@@ -563,7 +588,10 @@ class MarketFrame(wx.Frame):
             raw: list[Any] = data.get("lots") or []
             found = [lot for lot in (Lot.from_json(r) if json.is_object(r) else None for r in raw) if lot is not None]
             search: object = data.get("search")
-            by_seller = Search.from_json(search if json.is_object(search) else {}).kind == "seller"
+            done = Search.from_json(search if json.is_object(search) else {})
+            if json.is_object(search):
+                self.searched = done             # the results' own search (one a script started too)
+            by_seller = done.kind == "seller"
             if by_seller != self.by_seller or not self.lots:
                 self.by_seller = by_seller
                 self.show_results(found)

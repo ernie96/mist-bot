@@ -42,10 +42,15 @@ def test_the_contact_and_donation_details_are_ernestos() -> None:
 
 
 def test_the_help_menu_keeps_the_telegram_channel_and_donate() -> None:
+    """Upstream builds the menus from shortcuts.ACTIONS: the fork's Telegram label and Donate are there."""
+    from unclefarmer import shortcuts
+    assert shortcuts.BY_ID["help_telegram"].label == "&Telegram updates channel"
+    assert shortcuts.BY_ID["help_donate"].label == "D&onate"
     main = source("unclefarmer/gui/main.py")
-    assert '_("&Telegram updates channel"), lambda e: self.join_telegram()' in main
-    assert 'opens(_("D&onate")), lambda e: self.donate()' in main
-    assert "Join the &Telegram group" not in main            # upstream's group, not this fork's channel
+    assert 'command("help_telegram", lambda e: self.join_telegram())' in main
+    assert 'command("help_donate", lambda e: self.donate())' in main
+    assert '"help_donate"}' in main                          # in dialog_opens: its label says it opens a window
+    assert "Join the &Telegram group" not in source("unclefarmer/shortcuts.py")   # upstream's group, not the channel
 
 
 def test_the_update_check_also_runs_while_open() -> None:

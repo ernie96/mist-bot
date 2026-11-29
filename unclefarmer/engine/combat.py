@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any, TYPE_CHECKING
+import functools
 import math
 import os
 import re
@@ -26,6 +27,7 @@ import re
 from .. import gamekeys, jsonio as json, paths
 from ..clock import clock_for
 from ..i18n import _
+from . import assassin
 from . import combos as combo_rules
 from . import elf_combos
 from . import healgap          # the fork's gap between two Recover casts
@@ -108,6 +110,11 @@ KITE_ON_TOP = 3.0        # tiles: a monster this close is on top of us
 AWAY: dict[int, tuple[int, int]] = {1: (1, 0), 4: (-1, 0), 2: (0, 1), 8: (0, -1)}   # facing -> a jump backward
 CHANNEL_START = 0.15     # a press now starts the channel about this much later (the press's trip)
 MELEE = {"Warrior", "Orc", "Assassin"}
+# Melee classes whose "auto" attack style is the game's follow attack (the base attack walks us in).
+# The Assassin walks up itself: its first hit is then Kidney Strike or Leap Gouge's teleport, not the
+# base attack pressed all the way in (a player: "he keeps pressing the combat buttons until he
+# reaches the monster").
+FOLLOWERS = MELEE - {assassin.ASSASSIN}
 # How far inside its base attack's range a class fights: at the very edge a monster stepping back
 # makes the cast "out of range". It was 2 tiles (a Hunter shot from 18 of its 20) and the player
 # wants the class's own distance: half a tile is that, without the edge.
@@ -118,6 +125,18 @@ def base_reach(skill_range: float) -> float:
     """The distance a class fights from, given its base attack's range: just inside it, and never
     under 4 (a melee class's 5 would otherwise put it on the monster's own tile)."""
     return max(4.0, float(skill_range) - REACH_MARGIN)
+@functools.lru_cache(maxsize=512)
+def _shares_with(text: str) -> str | None:
+    """The skill a text says it shares its cooldown with, or None."""
+    m = re.search(r"share[sd]? CD with ([A-Z][\w' ]+?)(?:[,.;]|$)", text, re.I)
+    return m.group(1).strip() if m else None
+
+
+def _skill_named(name: str) -> Skill | None:
+    """A skill of any class by its name (skills.json)."""
+    return next((x for row in knowledge().values() for x in row if x["name"] == name), None)
+
+
 def damage_rate(s: Skill, weight: float, gcd: float, unpenalized: bool = False) -> float:
     """Attack per global cooldown a press takes: a channel is that much longer, so a 4.5 s
     Pyroblast is no filler beside an instant Fireball of the same attack."""
@@ -166,6 +185,13 @@ def knowledge() -> dict[str, list[Skill]]:
             know = {}
         _know = know
     return _know
+
+
+def class_of_skills(learned: set[str]) -> str | None:
+    """The class whose skills these learned skill names are (most in common), None when none match."""
+    know = knowledge()
+    best = max(know, key=lambda c: len(learned & {s["name"] for s in know[c]}), default=None) if learned else None
+    return best if best and learned & {s["name"] for s in know[best]} else None
 
 
 def talent_texts() -> dict[str, str]:
@@ -281,6 +307,7 @@ class SkillBook:
     pts_at = 0.0
     pts_delta = 0
     combos: combo_rules.Combos | None = None     # see __init__
+    play: assassin.Play | None = None            # the Assassin's own order (load)
     last_gcd_cast: tuple[str, float] | None = None
     target_id: int | None = None
     on_the_move = False      # picking for a shot on the way: instant skills only (move_shot)
@@ -300,10 +327,12 @@ class SkillBook:
     _available_to_channel_without_penalty = False
     _saving_pyroblast_for_next = False
     _last_pack_size = 1
+    page_two: list[str]          # skill_page_one: the page-2 skills left alone (_read_slots)
 
-    def __init__(self, bot: Parts, *, game_folder: str | None = None) -> None:
+    def __init__(self, bot: Parts, *, game_folder: str | None = None, both_pages: bool = False) -> None:
         self.b = bot
         self.game_folder = game_folder
+        self.both_pages = both_pages   # skill_page_one doesn't apply: the Keyboard Manager's own book
         self.ok = False
         self.used: dict[str, float] = {}          # skill name -> last press time
         self.can_flip = True    # the page key reaches the game (agent v8 knows Caps Lock)
@@ -392,6 +421,33 @@ class SkillBook:
             return not self.available_to_channel_without_penalty
         return self.combos is not None and self.combos.channeling_restricted(s)
 
+    def _read_slots(self, attack_keys: dict[str, int], names: dict[int, str], info: dict[str, Skill],
+                    keys: list[str]) -> None:
+        """self.slots, page -> [skill dict with "key"], from the game's skill keys 1-20.
+        skill_page_one: the player's page 2 is left alone - its skills are on no key for the bot, so
+        nothing ever turns the page there (a player saw it turn for skills they never use). They are
+        kept by name in page_two, so they aren't called "on no skill key" (tell_missing)."""
+        page_one = bool(self.b.p.get("skill_page_one")) and not getattr(self, "both_pages", False)
+        self.slots = {}
+        self.page_two = []
+        for idx, sid in attack_keys.items():
+            i = int(idx)
+            name = names.get(sid)
+            if not name or not 1 <= i <= 20:
+                continue
+            page, n = divmod(i - 1, 10)
+            if page and page_one:
+                if name not in self.page_two:
+                    self.page_two.append(name)
+                continue
+            s = dict(info.get(name, {"name": name, "role": "single_target"}))
+            s["key"] = keys[n]
+            s["slot"] = i
+            s["use"] = self.use_of(name)
+            have = [x for x in self.slots.setdefault(page, []) if x["name"] == name]
+            if not have:
+                self.slots[page].append(s)
+
     def load(self) -> None:
         try:
             self.agent_version = int(self.b.a.send("version").split()[1])
@@ -399,6 +455,7 @@ class SkillBook:
             self.agent_version = 0
         self.confirm = self.agent_version >= 9
         self.combos = None
+        self.play = None
         self.me_id = None
         sk = self.b.a.json("mem skills")
         if not json.is_object(sk) or "combat" not in sk:
@@ -416,21 +473,7 @@ class SkillBook:
             binds = gamekeys.read(self.game_folder)
             keys = gamekeys.attack_keys_with_defaults(binds)
             self.page_key = binds.get("W_ATTACK_PAGETURN") or gamekeys.PAGE_TURN_DEFAULT
-        self.slots = {}          # page -> [skill dict with "key"]
-        attack_keys: dict[str, int] = sk["attack_keys"]
-        for idx, sid in attack_keys.items():
-            i = int(idx)
-            name = names.get(sid)
-            if not name or not 1 <= i <= 20:
-                continue
-            page, n = divmod(i - 1, 10)
-            s = dict(info.get(name, {"name": name, "role": "single_target"}))
-            s["key"] = keys[n]
-            s["slot"] = i
-            s["use"] = self.use_of(name)
-            have = [x for x in self.slots.setdefault(page, []) if x["name"] == name]
-            if not have:
-                self.slots[page].append(s)
+        self._read_slots(sk["attack_keys"], names, info, keys)
         self.ok = bool(self.slots)
         # Follow attack (walks to the target) or stationary attack: the plain attack key does one,
         # Alt + key the other, and the F1 option "swap hot keys for follow enemy attack and
@@ -438,7 +481,7 @@ class SkillBook:
         # Ranged players tick it so plain keys shoot standing still; melee players untick it so
         # plain keys walk them in. We read it and press whatever gives the wanted behaviour.
         style = self.b.p.get("attack_style", "auto")
-        want_follow = (self.cls in MELEE) if style == "auto" else (style == "follow")
+        want_follow = (self.cls in FOLLOWERS) if style == "auto" else (style == "follow")
         self.want_follow = want_follow    # the attack keys walk us to the target (fighting.follows)
         modes = self.b.a.json("mem modes")
         swap = modes.get("swap_attack") if json.is_object(modes) else None
@@ -450,6 +493,10 @@ class SkillBook:
                 if self.alt:
                     x["key"] = "alt+" + x["key"]
         self.tell_missing(learned)
+        if self.page_two:
+            # (said with nothing on page 1 too: that player's bot has no skill to press)
+            self.b.log(_("skill page 2 left alone (only the skills of page 1 are used): {skills}",
+                         skills=", ".join(sorted(self.page_two))), speak=not self.ok)
         if self.ok:
             on = ", ".join("%s=%s" % (s["key"], s["name"]) for s in self.slots.get(0, []))
             self.b.log(_("{cls} skills on keys: {keys}", cls=self.cls or "?", keys=on))
@@ -463,6 +510,8 @@ class SkillBook:
                                        crits=self.agent_version >= combo_rules.CRIT_AGENT)
                 c.tell(self.b.log)
                 self.combos = c if c.rules or c.bonus or self.cls == "Elf" else None
+                if self.cls == assassin.ASSASSIN:
+                    self.play = assassin.Play(self, combo_rules.active_talents(sk))
 
     def reaches(self, s: Skill, dist: float) -> bool:
         """Whether this skill's own range reaches a target that far away. A cast from past it is
@@ -532,9 +581,16 @@ class SkillBook:
 
     @staticmethod
     def cd_group(s: Skill) -> str:
-        """Skills whose text says "share CD with X" cool down together with X."""
-        m = re.search(r"share[sd]? CD with ([A-Z][\w' ]+?)(?:[,.;]|$)", s.get("text", ""), re.I)
-        return m.group(1).strip() if m else s["name"]
+        """Skills whose text says "share CD with X" cool down together with X. When X's own text
+        names this one back (Kidney Strike and Leap Gouge), the pair is one group under the first
+        name of the two: each naming the other, they were two groups and never shared."""
+        other = _shares_with(s.get("text", ""))
+        if other is None:
+            return s["name"]
+        back = _skill_named(other)
+        if back is not None and _shares_with(back.get("text", "")) == s["name"]:
+            return min(s["name"], other)
+        return other
 
     def _cooldown(self, s: Skill) -> float:
         combos = getattr(self, "combos", None)
@@ -636,6 +692,8 @@ class SkillBook:
         need = self.cost(x)
         if not need:
             return True
+        if self.play is not None and self.play.holds(x, now or clock_for(self.b).time()):
+            return False
         have = self.points(now)
         if have is None:
             return not self.b.p.get("points_key")
@@ -834,7 +892,7 @@ class SkillBook:
                 for k in sorted(self.landed, key=lambda k: self.landed[k])[:100]:
                     del self.landed[k]
         self._note_frozen(info, [h for h in hits if h[1] & 7 != 2], t)
-        self._count_points(name, t, info, touched)
+        self._count_points(name, t, info, touched, crit)
         self.used[name] = t
         if info.get("role") not in CALM_ROLES:
             self.casts_done += 1      # attacks: the no-damage check counts these
@@ -842,6 +900,8 @@ class SkillBook:
         if self.combos:
             # after the cooldown starts: a critical hit may end it again (Wisdom: Divine Nova)
             self.combos.cast(name, t, target, crit, touched, info)
+        if self.play is not None:
+            self.play.cast(name, t, crit)
 
     def _time_cast(self, name: str, t: float, info: Skill) -> None:
         """The global cooldown measured from the gaps between our casts, and the press confirmed."""
@@ -863,14 +923,16 @@ class SkillBook:
                 self.trips = (trips + [t - self.last_press])[-15:]
             self.press_confirmed = True
 
-    def _count_points(self, name: str, t: float, info: Skill, touched: int | None) -> None:
-        """Rage, marks or fire elements the cast spent or made since the last reading."""
+    def _count_points(self, name: str, t: float, info: Skill, touched: int | None, crit: bool = False) -> None:
+        """Rage, marks, fire elements or combos the cast spent or made since the last reading."""
         releases: list[tuple[str, list[str]]] = [rule["release"] for rule in self.combos.of("release")] if self.combos else []
         if self.pts is not None and t > self.pts_at:
             if name in MARK_SHOTS or any(name == r[0] for r in releases):
                 self.pts_delta = -self.pts          # "the marks disappear after the attack"
             elif any(name in r[1] for r in releases):
                 self.pts_delta = min(elf_combos.FIRE_ELEMENT_CAP - self.pts, self.pts_delta + (touched or 1))   # fire elements
+            elif self.play is not None:
+                self.pts_delta += self.play.combos_after(name, crit, int(info.get("combo_cost") or 0))
             else:
                 self.pts_delta += int(info.get("rage_gain") or 0) - int(self.cost(info) or 0)
 
@@ -979,7 +1041,7 @@ class SkillBook:
         """Name, once, the class's own heal, dispel, long buffs and free buffs (Cold Winter) we have
         learned but put on no key: the bot can only press what is on a key (either page, any key the
         player chose)."""
-        on = {x["name"] for row in self.slots.values() for x in row}
+        on = {x["name"] for row in self.slots.values() for x in row} | set(getattr(self, "page_two", ()))
         info = {x["name"]: x for x in knowledge().get(self.cls or "", [])}
         want: list[str] = []
         for name in sorted(learned - on):
@@ -1144,6 +1206,16 @@ class SkillBook:
         return (x.get("role") == "engage" and not x.get("cast")
                 and "jump to the target" in x.get("text", "").lower())
 
+    @staticmethod
+    def gouge_skill(x: Skill) -> bool:
+        """A channelled teleport to the target (Leap Gouge): a leap too, but a hit breaks it."""
+        return (x.get("role") == "engage" and bool(x.get("cast"))
+                and "teleport to the target" in x.get("text", "").lower())
+
+    def calm(self, now: float) -> bool:
+        """Nothing is striking at us: a channel started now isn't broken (a hit breaks it)."""
+        return not self.swinging(now) and not self.b.attackers()
+
     def leap_for(self, dist: float, now: float) -> Skill | None:
         """The ready leap that reaches a monster `dist` yards off (straight line), else None (Phase
         1b item 5). The picker only ever used Leap Slash with the Powerful Leap Attack talent, and
@@ -1153,6 +1225,13 @@ class SkillBook:
             return None
         cands = [dict(x, page=pg) for pg, row in self.slots.items() for x in row
                  if self.leap_skill(x) and self.allowed(x) and float(x.get("range") or 0) - LEAP_MARGIN >= dist]
+        if dist >= assassin.LEAP_FROM and not self.on_the_move:
+            gouges = [dict(x, page=pg) for pg, row in self.slots.items() for x in row
+                      if self.gouge_skill(x) and self.allowed(x) and float(x.get("range") or 0) - LEAP_MARGIN >= dist
+                      and self.ready(x, now) and self.affordable(x, now)]
+            pays = self.play is None or self.play.window_pays(now)
+            if gouges and pays and self.calm(now):     # (who strikes at us: read only for a gouge that is up)
+                cands += gouges
         cands = [x for x in cands if self.ready(x, now) and self.affordable(x, now)]
         return max(cands, key=lambda x: float(x.get("range") or 0)) if cands else None
 
@@ -1449,9 +1528,12 @@ class SkillBook:
         """What to attack with when nothing above chose: a long fight's debuffs, a pack's area
         skill (a Hunter's marked shots), else the strongest single-target skill or the base attack.
         (Control skills are left out on purpose for farming: a stun costs a global cooldown that
-        damage would have used, and bosses ignore it.)"""
+        damage would have used, and bosses ignore it.) An Assassin's own order goes first
+        (assassin.Play: Kidney Strike is a critical window there, not a stun)."""
         skills, up = v.skills, v.up
-        choice = None
+        choice = self.play.pick(v, v.now) if self.play is not None else None
+        if choice:
+            return choice
         # 3. a long fight: debuffs once per cooldown (Viper Sting, Sear, Armor Break ...)
         if v.big:
             worth = [x for x in skills if x.get("role") == "debuff" and v.in_range(x)

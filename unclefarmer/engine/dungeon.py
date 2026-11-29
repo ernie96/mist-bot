@@ -304,7 +304,8 @@ def make_ready(b: Bot, cave: str, cfg: dict[str, Any]) -> None:
         pet came out;
       - the run's pet out (pet_ready);
       - the skills read, and a few looks at ourselves: long buffs up, HP and MP topped up;
-      - potions back on empty keys, a paused experience card running again;
+      - potions back on empty keys (a paused experience card is left alone: the game runs it
+        again by itself as we go in, and the walk to the door would spend it);
       - the cave's map and loop worked out.
     The target key can't be set here: talking to the entrance turns it to NPCs, so that is the
     one thing left for the first moment inside (a few hundredths of a second a press)."""
@@ -317,7 +318,7 @@ def make_ready(b: Bot, cave: str, cfg: dict[str, Any]) -> None:
         b.look_after()
         b.sleep(DOOR_LOOK)
     keyslots.refill(b)
-    xpcard.at_the_door(b)
+    xpcard.before_the_door(b)
     mid = CAVES[cave]["map"]
     atlas.model(mid)
     if cfg.get("patrol") in PATROLS:
@@ -439,6 +440,9 @@ def hunt(b: Bot, cfg: dict[str, Any], cave: str) -> str:
         # The game is still moving us out (its end-of-dungeon report comes a moment after the
         # map changes): a hearthstone used then was spent and took us nowhere.
         b.sleep(SETTLE)
+    if b.map_id() != mid:
+        # out: the card isn't left running until the next trip or the end of the run
+        xpcard.left_dungeon(b, _("out of {cave}", cave=_(cave)))
     made = b.kills - kills
     minutes = max(1.0, (b.clock.time() - began) / 60.0)
     line = _("{cave}: {n} kills in {m} minutes", cave=cave, n=made, m=int(round(minutes)))
