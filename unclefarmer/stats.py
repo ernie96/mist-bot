@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from . import jsonio as json, knowledge, paths
 from .clock import CLOCK, Clock
-from .engine.botparts.base import STOPPING, note_failure
+from .engine.botparts.base import PausedUnread, STOPPING, note_failure
 from .errors import carry_on
 from .i18n import N_, _
 
@@ -47,7 +47,7 @@ FARMING = "farming"          # a record's kind: farming, or a job that isn't (TO
 TOOL = "tool"
 # The jobs kept apart from farming, by the script command that runs them: on their own from the
 # Tools menu, or inside a farming run (chores before farming, `gem_maker` in a script).
-TOOLS: dict[str, str] = {"buy_collection": N_("Buying collection items"), "gem_maker": N_("Gem Maker"), "gem_breaker": N_("Gem Breaker"), "potion_maker": N_("Potion Maker"), "enhance": N_("Equipment Enhancer"), "chores": N_("Daily chores"),
+TOOLS: dict[str, str] = {"buy_collection": N_("Buying collection items"), "gem_maker": N_("Gem Maker"), "gem_breaker": N_("Gem Breaker"), "potion_maker": N_("Potion Maker"), "craft_equipment": N_("Craft equipment"), "enhance": N_("Equipment Enhancer"), "chores": N_("Daily chores"),
                          "gather": N_("Gathering"), "sell_collection": N_("Selling the collection"),
                          "sell_shards": N_("Selling shards"), "clean_bag": N_("Cleaning the bag"),
                          "update_shard_prices": N_("Updating shard prices"), "store_items": N_("Storing items"),
@@ -487,6 +487,8 @@ class Tally:
             mid = bot.map_id()
         except STOPPING:
             raise                       # a stop, a death or a lost agent must not read as "no stats"
+        except PausedUnread:
+            return                      # the game gone as the run pauses or ends: no reading, no failure
         except Exception as e:          # a reading is a convenience; never stop a run for it
             note_failure(bot, "the run's statistics", e)
             return

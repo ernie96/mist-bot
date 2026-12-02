@@ -1,5 +1,215 @@
 # What's new
 
+## 1.0.16
+
+This version comes with game agent 83. Uncle Farmer offers it when it starts: close your games
+first, then start them again. Taking back a character logged in from somewhere else needs it.
+
+**Control by an AI assistant**
+
+- run_tool knows the new Craft equipment job (craft_equipment; it spends arnebia and materials, so
+  it asks you first; check_only reads the fees without crafting).
+- run_tool's description says that chores now include the daily turret shot, which can kill a
+  foreign player or damage another gang's highland; chores already asked you first.
+- The new settings (Craft equipment's list, Turret firing, repairing other gangs' highlands) are
+  read and changed with the character settings tools, as before.
+
+**Help menu**
+
+- Upstream's new "Prepare a report for the developers" sits beside the fork's Telegram updates
+  channel and Donate.
+
+**A character logged in from somewhere else is taken back**
+
+- When someone logs in to the account of a character that is farming, the game puts ours out. The bot
+  now says so and takes the character back at once, inside the same game, and the run goes on. If it
+  is taken again and again (three times in a row without staying ten minutes), it tries every five
+  minutes instead. A paused or stopped run
+  leaves the character to whoever has it, and one played in another game on this PC is never fought over.
+- Logging back in after a lost connection never chose the character when the server showed the
+  account's characters: it waited 30 seconds, failed, and the game was closed and opened again. It
+  chooses it now, and no longer takes the world left on the screen for the character being back.
+- When the server won't let the account in (banned, the game too old, the PC's clock wrong...), the
+  run ends with the reason, and the game isn't opened again for nothing.
+- Waiting for a lost game is never silent: the log has a line each minute, and why each try failed.
+- Pausing a run whose connection was gone opened one pause inside another, hundreds of times over, and
+  went on with as many lines at Resume.
+- Needs the new agent: let Uncle Farmer reinstall it and restart the game.
+
+**Bosses: back as soon as any field boss dies, and a long wait farms the whole map**
+
+- A wait away from a boss ended early only for the six bosses whose last words start with "Damn".
+  The bot now knows the death line of each of the 22 field bosses, from the game's own texts - even
+  where someone else speaks it (Doctor Meow Meow for Doctor's Super Robot, Blood Lord Dracula, Fallen
+  Pinocchio) or the game tells it as a story (Death Worm, Barbarian Tyrant) - and goes back to the
+  farm as soon as the news says the boss it left is dead. `python -m unclefarmer.engine.bosses` says
+  which bosses have no death line.
+- With "Fight on the way out and farm the map waited on", the wait farmed only 40 steps round where
+  it came in. It now goes further the longer the wait: 0.4 steps for each second (120 steps for 5
+  minutes, 480 for 20, most maps whole), so the walk back stays short next to the wait (two to
+  three minutes from the far end of a 20-minute wait). A short wait stays near the door as before;
+  the stronger monsters are still left alone, and the map's elite zones are now kept clear of too.
+
+**Tools, Craft equipment** (Ctrl+Shift+Q)
+
+- Crafts a list of equipment pieces, top to bottom, at your gang's Equipment Maker (another gang's
+  by its name, or the nearest city's blacksmith; gangs are always cheaper): the level, the class,
+  the piece, the quality of the recipe and how many (0: as many as there are materials for). The
+  menus are walked by their commands, not their words; each fee is read before anything is spent,
+  and arnebia below your reserve is never touched.
+- Missing materials come out of the town storehouse and from the market (cheapest first, a most
+  price for each material and a gold limit for the run), a bagful at a time; when the list is done,
+  what came into the bag and wasn't used goes back into the storehouse (when it supplied them).
+- Each new piece is judged on its own: the grades you tick are thrown away, a piece with a bonus is
+  kept (and one whose bonus the game didn't tell), the pieces kept can go into the storehouse; a
+  line can end when a grade you hunt for comes (a normal recipe makes any grade, crude to
+  legendary), and the run can stop at a bonus if you want. Pieces you had before are never touched.
+- The recipes come with the bot (read in the game for levels 30 to 60 and some classes above, the
+  rest from a player's notes, found at the artisan by their materials and remembered). Check only
+  reads the fees and spends nothing. Script command: `craft_equipment [check]`.
+
+**Field log: the monster skills that strike us, and every stuck walk**
+
+- The field log (`logs\field-<day>.jsonl`, in Help, Prepare a report) has a line for every monster
+  skill that struck the character or its pet (kind "struck": the monster, its skill, how far it
+  stood, the hit results and damage), written once even though the bot reads the last few seconds
+  again and again.
+- And one for every stuck walk (kind "stuck": where, toward which cell, how many in a row, in a
+  fight or not), with the last monster skill that landed on the character and how many seconds
+  before. Some monsters hold a character still for about 3 s and the game shows it nowhere (no
+  debuff on the R key, no text for the skill): Pester (ghosts, dark souls, Undead, Wraiths), Scare
+  (Jack-O'-Lantern), Sigh of Death (Necro). Spells still go; only walking stops, and the bot counts
+  it as stuck and steps aside at random. A player's log can now show it. Nothing changes in how
+  the bot fights or walks.
+
+**Corpse harvesting: every fresh corpse in sight, not only our kills**
+
+- Character settings, Fighting, Corpses has a new box, "Harvest every fresh corpse in sight, not
+  just our kills": any fresh corpse can be harvested, whoever killed it, as long as nobody did it
+  first. A character that kills from afar used to leave most of its Vitality unspent (a mage: 12
+  harvests in some 1,150 kills). Our own corpses still come first, standing or on foot; up to 8
+  of the others after each of our kills, within 10 tiles (a monster's corpse is gone in a few
+  seconds, and longer walks would carry the bot off its spot), so a field full of corpses never
+  keeps it from fighting; a corpse another player harvested first is no miss of ours; loot on
+  the ground, NPCs, players and summons are left. Off by default.
+
+**Daily chores: the daily shot of each gang turret this character keeps** (untested in game as a chore)
+
+- New tab in Tools, Daily chores: "Turret firing". List the highlands whose Crystal Turret the
+  character keeps. Each one fires once a game day. A turret can be in one of our gang's own
+  highlands or in one our gang occupies from another gang.
+- Aim at our gang's area (main mansion, mining area, lake or herbal garden; the herbal garden's
+  entry is untested, as our gang has none): the bot shoots the first foreign
+  player there that the game lets be shot. The shot kills that player. It never shoots our own
+  gang's players, nor the names in "Players never to shoot". With nobody to shoot, it tries
+  again later that day.
+- Or aim at other gangs' highlands: a list of targets (gang name and highland number) with a
+  percentage limit, then a list of random gangs used without the limit. Hit the turret, the wall,
+  or the higher of the two. The gang's name must match the game's list exactly, capitals too.
+- A highland that changed owner is skipped and said. So is one the game shows as "Occupied by"
+  another gang, unless its entry is set to fire even when occupied (a checkbox when adding it,
+  and an on or off item in the list's context menu).
+- A target can be paired with one turret, and a turret can have several. Each turret fires at its
+  pairs first, then at the targets with no pair, then at the random gangs, each in list order. It
+  never fires at another turret's pair.
+  The lists have Move up and Move down.
+- When construction repairs in one of these highlands, the turret fires in the same visit. The
+  firing chore does the rest.
+- The menus and the game's answers were read in the game by hand: "already fired today", "You are
+  not the turret administer", and the chat lines that tell of a shot. The bot running the whole
+  chore has not been tried in the game yet.
+- Script: `chores only=firing`.
+- Never fired at: a highland where one of the listed turrets stands, or one our gang holds (its
+  own or an occupied one, as Occupied Highlands lists them), even with "fire even when occupied".
+- A turret that doesn't fire (a mistyped number, nobody to shoot, a highland lost) is tried on
+  three runs a game day, then left until the next one: a farming run no longer goes to the gang
+  base every time for it.
+- Taking a turret off frees its targets' pairs at once in the window (they showed the old pair
+  until saved, then went free unsaid); the pairing window says only the chosen turret fires.
+- A slow menu is waited for, never read as an empty one: the list of our gang's areas, the
+  players in one, the turret's list of gangs and a gang's highlands (a late list used to be
+  taken for "its owner has changed" or "nobody can be shot"); a gang's highlands are read page
+  by page. Firing stays due before farming while a listed turret hasn't fired today.
+
+**Construction scanner: highlands taken from other gangs, and publishing after a scan**
+
+- Before, the scanner skipped highlands your gang took from another gang. It only read your gang's own.
+- New checkbox: "Include highlands taken from other gangs". It is off by default.
+  In a script, add `taken=yes` or `taken=no` to `construction_scan`.
+  Tested in the game.
+- New checkbox: "Publish when the scan finishes, without asking".
+  It sends nothing if everything is at 100%, or if nothing changed since the last report.
+  Tested in the game.
+  The box is a setting of the whole PC: a character without a gang elder's rights still scans
+  with it ticked, and only the publishing is left out (a schedule still stops at once).
+- After the last highland, the scanner no longer goes back to the highland list just to find
+  nothing left. It still checks if the list has more than one page. Tested in the game.
+
+**Daily chores: repairing highlands taken from other gangs, and one trip less**
+
+- New checkbox in Tools, Daily chores, on the Gang page: "Also repair highlands taken from other gangs".
+  It is off by default. It needs "Repair our gang's highlands" ticked too.
+- After the last highland, the bot no longer goes back to the highland list just to find nothing left.
+  This happened when a repair left a build unused, for example when only the wall needed fixing.
+- The "Construction builds a day" field now uses Alt+B. Before, it shared Alt+C with the
+  "Check only" button, so Alt+C could not press the button.
+- Tested in the game with check only, so nothing was repaired: the bot went into all the
+  highlands, taken ones too, and did not open the highland list again after the last one.
+
+**Assassin: the order of its skills, from an Assassin's own logs** (the day before and after the
+last change, on the same map)
+
+- Kidney Strike, Leap Gouge ("Increase 100% Critical Hit") and Piercing Shriek multiply the
+  critical hit stat; they never make every hit critical. The Assassin's log showed it: 41-42%
+  critical hits every day before, 50% the day the bot opened 288 of these windows, and Relentless
+  Slash crit 49% of the time inside them. The bot no longer presses only Relentless Slash after
+  Kidney Strike, and it saves Relentless Slash's combos for Piercing Shriek like the others'.
+- Rapid Sting is back: it hit about 42,500 a cast against Relentless Slash's 35,000 but went 62
+  times in a day. It goes when it is up and 16 combos are there (8 left for a Relentless Slash),
+  and Relentless Slash (about 4 combos a cast at half the hits critical) the rest of the time.
+- Blade Fury Dance from three monsters round us (four before; it went twice in a day, for
+  110,000-280,000 a cast on a pack), before Fan of Knives, and both inside the window too.
+- Leap Gouge from 15 yards (8 before): nearer, walking up and Kidney Strike open the same critical
+  hits, without a 2.5 s channel a hit can break (a player's advice).
+
+**Help, Prepare a report for the developers: one zip instead of two folders**
+
+- Today, the last 3 days or the last 7 days: those days' logs and field logs, the start, close and
+  update logs, the menus seen, the agent's own logs of those days' games (they live in
+  `agent\run`, apart from `logs`), the character profiles, plans, scripts and settings. Every
+  e-mail address is replaced with `<email>`; the agent's port files and the transfer's accounts
+  are never in it. A file that can't be read is left out and named in the zip's README.
+- The field log now has a line for every cast (kind "cast": hits, critical hits, damage, the
+  rage or combos before it; for an Assassin whether Kidney Strike's critical hits, Piercing Shriek
+  and a run of Relentless Slashes were on) and for every T-key reading (kind "points"): what the
+  texts can't say, a log will.
+
+**Arnebia transfer and character chain: the change of character no longer stops** (seen in two
+players' games, the cause found with the game read every tenth of a second)
+
+- Half a second after Switch account, the window wrote the character that had just left back into
+  its game's row, from a reading of a few seconds before; the transfer and the chain then logged it
+  out a second time at the login screen and stopped ("logging out didn't work (the setting menu
+  didn't open)"). A reading older than the game list no longer changes a row, and the transfer and
+  the chain now ask the game itself who is in it before logging anyone out, never the list's rows.
+- A piece missing from the Blacksmith's Breakdown Equipment list, or a merchant's Purchase list
+  that doesn't open, is asked for again, 2 s apart and three times in all (as an NPC's first menu
+  and a dungeon's entry are), before the transfer stops: one player's 17th piece wasn't on the
+  list in time and broke at once on the next Start, and in the game a list didn't open once after
+  several laps that had it at once. The menu seen goes to logs\dialogs.log, and the log says
+  how far the NPC was, to tell a slow game from a character that moved away.
+- The same asks for the marketplace's menu (Tools, Market) and for the Gang Entrance (the
+  outer hall for the Gem Maker and Potion Maker, the inner hall for bounties, constructions and
+  gathering in the gang base): both stopped at once before. A character let in a moment after the
+  wait gave up is never walked out again.
+- Airships and cable cars are asked three times too (two before), and a ride or a Gang Entrance
+  that didn't move us is told in 5 s once no menu is up, instead of 15: measured in the game, the
+  move comes 0.10-0.15 s after the menu closes (four cable cars, two airships, a Gang Entrance).
+  While a menu is still up (a confirm, a fee), the wait stays 15 s at most. A dungeon's entry is
+  told missed in 7 s the same way, instead of 10 (measured: in 0.10-0.15 s after its menu closed).
+- The window's own lines (a tool, the transfer, the chain) go to today's log file too, with the
+  time: a stopped transfer said why only in the window.
+
 ## 1.0.15
 
 This version comes with game agent 82. Uncle Farmer offers it when it starts: close your games

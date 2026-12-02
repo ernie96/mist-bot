@@ -752,6 +752,7 @@ final class Memory {
         if (alive) {
             everConnected = true;
             closedSince = 0L;
+            Kicked.connected(now);
         } else if (everConnected && closedSince == 0L) {
             closedSince = now;
         }
@@ -767,6 +768,17 @@ final class Memory {
             requireConnection(now, AutomaticLogin.connectionAlive());
         } else if (closedSince != 0L && now - closedSince >= CLOSED_GRACE_MS) {
             throw new Unavailable("noworld: the game's connection is closed");
+        }
+    }
+
+    /** Our character's own object in the game's world, or null with none in it. A login makes a new
+     *  one, so it tells a character that is back from the one the dropped connection left behind. */
+    static Object selfObject() {
+        try {
+            Object world = world();
+            return entityMap(world).get(Integer.valueOf(intField(world, W_SELF_ID)));
+        } catch (Unavailable | RuntimeException e) {
+            return null;
         }
     }
 

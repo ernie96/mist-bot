@@ -155,9 +155,10 @@ class ChainMixin(FrameParts):
         if row is None:
             self.chain_over()
             return
-        self.refresh_games()
-        game = next(((pid, name) for pid, name, _where in self.games if pid == st.pid), None)
-        if game is None:
+        self.refresh_games()             # the window's rows, for what it shows
+        listed = any(pid == st.pid for pid, _name, _where in self.games)
+        answered, who = self.game_character(st.pid) if listed else (False, None)
+        if not answered:
             st.missing += 1          # a slow answer right after a login or logout: read again first
             if st.missing >= MISSING_MOST:
                 self.cancel_chain(_("The character chain stopped: its game isn't running any more."))
@@ -169,11 +170,11 @@ class ChainMixin(FrameParts):
             self.cancel_chain(_("The character chain stopped: another bot is running in its game."))
             return
         st.current, st.since = row, self.clock.time()
-        if game[1] and not settings.is_profile_of(game[1], row.profile):
+        if who and not settings.is_profile_of(who, row.profile):
             st.phase = "logout"
-            self.say(_("Character chain: logging {old} out for {new}", old=settings.profile_display(game[1]),
+            self.say(_("Character chain: logging {old} out for {new}", old=settings.profile_display(who),
                        new=settings.profile_display(row.profile)))
-            self.chain_log_out(st, game[1])
+            self.chain_log_out(st, who)
             return
         item = self.chain_item(row)
         if item is None:

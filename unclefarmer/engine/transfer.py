@@ -74,6 +74,8 @@ PER_LAP_MOST = 50
 WAIT = 3.0                                 # seconds for the next menu after a choice
 SETTLE = 4.0                               # seconds for the bag to show what a step brought (crystals: ~2 s)
 POLL = 0.1
+LIST_TRIES = 3                             # an NPC list asked for before giving up (as talk() and dungeon entry)
+LIST_RETRY_GAP = 2.0                       # seconds between two asks (the game's "you act too fast" is ~1 s)
 SAFETY = 1.15                              # the expected tries, plus this much, are kept back for each piece
 LIMIT_WAIT = 30 * 60.0                     # the merchant's "Repeated purchases too many": come back after this
 LIMIT_WAITS_MOST = 4                       # ... at most this many times in a row before the transfer ends
@@ -566,15 +568,52 @@ class Lap:
         save_state(self.pair, self.st)
 
 
+def _missed(b: Bot, npc: str, what: str) -> None:
+    """A menu that didn't come: the one up instead (if any) in logs/dialogs.log, and how far the
+    NPC was in the log - a list that didn't open in a player's game could have been a slow game or
+    a character that had moved away from the NPC."""
+    seen = top_of(b)
+    if seen is not None:
+        b.note_dialog({"open": 1, "top": seen}, "arnebia transfer: %s" % what)
+    far = _how_far(b, npc)
+    if far:
+        b.log(_("{npc} was {far}; menu open: {menu}", npc=npc, far=far,
+                menu=_("yes (in logs\\dialogs.log)") if seen is not None else _("none")))
+
+
+def _how_far(b: Bot, npc: str) -> str:
+    """"4.2 yards off", "not in sight", or "" when the game can't be read."""
+    try:
+        s = b.a.json("mem state")
+        me: dict[str, Any] = s["self"]
+        for e in s["entities"]:
+            if e.get("name") == npc:
+                return _("{n} yards off", n="%.1f" % math.hypot(float(e["x"]) - float(me["x"]),
+                                                                  float(e["y"]) - float(me["y"])))
+        return _("not in sight")
+    except Exception:  # noqa: BLE001 - a note must never stop the transfer
+        return ""
+
+
 def _merchant_list(b: Bot, g: Gear) -> dict[str, Any]:
-    """The merchant's Purchase list, open."""
-    town.visit(b, g.merchant)
-    home = wait_for(b, lambda t: has_cmd(t, is_(1)) and has_cmd(t, is_(2)))
-    if home is None:
-        raise Stopped(_("the merchant's menu didn't open"))
-    choose(b, home, lambda cmd: cmd == (1,), _("Purchase"))
-    top = wait_for(b, lambda t: has_cmd(t, lambda c: len(c) == 2 and c[0] == 1 and c[1] > 1000), before=home)
-    if top is None:
+    """The merchant's Purchase list, open. Seen in the game: Purchase chosen and no list within 3 s,
+    on a lap where every lap before had it at once; so it is asked for again, LIST_TRIES times in all
+    (the visit walks back to the merchant first), before the transfer stops."""
+    for attempt in range(1, LIST_TRIES + 1):
+        npc = town.visit(b, g.merchant)
+        home = wait_for(b, lambda t: has_cmd(t, is_(1)) and has_cmd(t, is_(2)))
+        if home is None:
+            raise Stopped(_("the merchant's menu didn't open"))
+        choose(b, home, lambda cmd: cmd == (1,), _("Purchase"))
+        top = wait_for(b, lambda t: has_cmd(t, lambda c: len(c) == 2 and c[0] == 1 and c[1] > 1000), before=home)
+        if top is not None:
+            break
+        _missed(b, npc, "the Purchase list didn't open")
+        b.close_dialogs()
+        if attempt < LIST_TRIES:
+            b.log(_("the merchant's list didn't open - asking once more"))
+            b.sleep(LIST_RETRY_GAP)
+    else:
         raise Stopped(_("the merchant's list didn't open"))
     if not has_cmd(top, lambda c: c == (1, g.type)):
         b.note_dialog({"open": 1, "top": top}, "arnebia transfer: %s not on the list" % g.name)
@@ -1019,6 +1058,32 @@ def take_out(b: Bot, lap: Lap) -> str:
 
 
 # ---------------------------------------------------------------- the main character: breaking and selling
+def _breakdown_list(b: Bot, uid: int, at_zero: bool) -> dict[str, Any] | None:
+    """The Blacksmith's Breakdown Equipment list once it shows this piece, or None (closed, with the
+    menu seen in logs/dialogs.log). Seen in a player's game: 16 pieces broken one after the other,
+    then the 17th wasn't on the list in time, and broken at once on the next Start - so a list
+    without the piece is asked for again, LIST_TRIES times in all, before the transfer stops. A piece at +0 (never on
+    the list) and "nothing to break down" from the Blacksmith are final at once."""
+    for attempt in range(1, LIST_TRIES + 1):
+        npc = town.visit(b, "blacksmith")
+        home = wait_for(b, lambda t: has_cmd(t, is_(3)) and has_cmd(t, is_(1)))
+        if home is None:
+            raise Stopped(_("the Blacksmith's menu didn't open"))
+        since = chores.said_mark(b)
+        choose(b, home, lambda cmd: cmd == (3,), _("Breakdown Equipment"))
+        listed = wait_for(b, lambda t: has_cmd(t, lambda c, u=uid: c == (1, u)), before=home)
+        if listed is not None or at_zero:
+            return listed
+        _missed(b, npc, "piece %d not on the breakdown list" % uid)
+        if any(NOTHING_TO_BREAK.search(s) for s in chores.said_since(b, since)):
+            raise Stopped(_("the Blacksmith says there is nothing to break down - the piece is kept"))
+        b.close_dialogs()
+        if attempt < LIST_TRIES:
+            b.log(_("the Blacksmith didn't list the piece to break down - asking once more"))
+            b.sleep(LIST_RETRY_GAP)
+    return None
+
+
 def breakdown(b: Bot, lap: Lap) -> None:
     """Break the pieces taken out down at the Blacksmith, noting the crystals each gave (pending
     "breakdown" before the last confirm: the piece, its crystal and how many the bag had)."""
@@ -1029,22 +1094,14 @@ def breakdown(b: Bot, lap: Lap) -> None:
             lap.st.taken = [u for u in lap.st.taken if u != uid]
             lap.save()
             continue
-        town.visit(b, "blacksmith")
         try:
-            home = wait_for(b, lambda t: has_cmd(t, is_(3)) and has_cmd(t, is_(1)))
-            if home is None:
-                raise Stopped(_("the Blacksmith's menu didn't open"))
-            since = chores.said_mark(b)
-            choose(b, home, lambda cmd: cmd == (3,), _("Breakdown Equipment"))
-            listed = wait_for(b, lambda t: has_cmd(t, lambda c, u=uid: c == (1, u)), before=home)
+            listed = _breakdown_list(b, uid, level_of(row) < 1)
             if listed is None:
                 if level_of(row) < 1:
                     b.log(_("a piece at +0 can't be broken down - left in the bag"), speak=True)
                     lap.st.taken = [u for u in lap.st.taken if u != uid]
                     lap.save()
                     continue
-                if any(NOTHING_TO_BREAK.search(s) for s in chores.said_since(b, since)):
-                    raise Stopped(_("the Blacksmith says there is nothing to break down - the piece is kept"))
                 raise Stopped(_("the Blacksmith didn't list the piece to break down"))
             m = GETS.search(texts(listed))
             gives = int(m.group(1)) if m else level_of(row)

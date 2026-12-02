@@ -397,7 +397,7 @@ def test_travel_leaves_out_a_transport_that_did_not_ride(monkeypatch: pytest.Mon
     seen: list[set[str]] = []
     leg = {"do": "npc", "map": 1001, "npc": "Cable Car manager", "kind": "cable_car", "dest": 2222, "id": 3,
            "choose": ["go"]}
-    results = iter([[leg], [leg], []])
+    results = iter([[leg], [leg], [leg], []])
 
     def fake(*a: object, avoid: Collection[str] = (), **kw: object) -> list[dict[str, Any]]:
         seen.append(set(avoid))
@@ -405,8 +405,8 @@ def test_travel_leaves_out_a_transport_that_did_not_ride(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(travel_mod, "plan", fake)
     b._travel(1041, None, set())
-    # tried twice (a walk the long way costs minutes), then left out
-    assert seen == [set(), set(), {3}]
+    # tried three times, as an NPC's menu is (a walk the long way costs minutes), then left out
+    assert seen == [set(), set(), set(), {3}]
     assert any("trying the Cable Car manager once more" in line for line in b.lines)
     assert any("leaving out the Cable Car manager" in line for line in b.lines)
 

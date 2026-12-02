@@ -1,8 +1,10 @@
 # pyright: reportPrivateUsage=false
-"""The Assassin, played from its skill and talent texts (engine/assassin.py): Kidney Strike and
-Leap Gouge open ten seconds of certain critical hits, Relentless Slash is pressed through them (a
-critical hit gives its 8 combos back), combos are saved for Piercing Shriek while it is down,
-Shadow Steps starts a long walk to a monster and Leap Gouge teleports to one 8-20 yards off.
+"""The Assassin, played from its skill and talent texts and a player's logs (engine/assassin.py):
+Kidney Strike and Leap Gouge double the critical hit stat for ten seconds (never every hit),
+Rapid Sting goes when it is up with combos to spare and Relentless Slash (8 combos back on a
+critical hit) otherwise, packs get Blade Fury Dance or Fan of Knives, combos are saved for
+Piercing Shriek while it is down, Shadow Steps starts a long walk to a monster and Leap Gouge
+teleports to one 15-20 yards off. Every cast goes to the field log.
 Before: Blade Strike had no range (pressed from anywhere), Kidney Strike and Leap Gouge were never
 used, and the two of them didn't even share their cooldown."""
 from __future__ import annotations
@@ -121,26 +123,29 @@ def test_no_window_on_a_monster_about_to_die(clock: Clock) -> None:
     assert picked(sb, hp=10000, maxhp=50000) != "Kidney Strike"        # 20% left
 
 
-def test_relentless_slash_through_the_window(clock: Clock) -> None:
+def test_a_window_doubles_the_critical_hits_and_forces_nothing(clock: Clock) -> None:
+    """The window multiplies the critical hit stat (a player's log: 49% of the Relentless Slashes
+    in it crit): it no longer makes Relentless Slash the only skill pressed."""
     _b, sb = book(clock, KIT, points=16)
     assert sb.play is not None
     sb.play.cast("Kidney Strike", clock.now, False)
     sb.used[sb.cd_group(sb.skill("Kidney Strike") or {})] = clock.now
+    assert sb.play.in_window(clock.now)
+    assert picked(sb) == "Rapid Sting"                               # combos to spare: it goes when up
+    assert any("critical hits doubled for 10 s" in line for line in _b.lines)
+
+
+def test_rapid_sting_with_combos_to_spare_else_relentless_slash(clock: Clock) -> None:
+    kit = ["Blade Strike", "Relentless Slash", "Rapid Sting"]
+    _b, sb = book(clock, kit, points=assassin.RAPID_KEEP)
+    assert picked(sb) == "Rapid Sting"                               # its 8, and 8 left for a Relentless
+    _b, sb = book(clock, kit, points=assassin.RAPID_KEEP - 1)
+    assert picked(sb) == "Relentless Slash"                          # ~4 combos a cast at half crits: cheaper
+    _b, sb = book(clock, kit, points=20)
+    sb.used["Rapid Sting"] = clock.now                               # on its 6 s cooldown
     assert picked(sb) == "Relentless Slash"
-    assert any("10 s of critical hits" in line for line in _b.lines)
-
-
-def test_rapid_sting_first_then_relentless_slash_once_it_builds(clock: Clock) -> None:
-    _b, sb = book(clock, ["Blade Strike", "Relentless Slash", "Rapid Sting"], points=16)
+    _b, sb = book(clock, kit)                                        # no T key: Rapid Sting when it is up
     assert picked(sb) == "Rapid Sting"
-    assert sb.play is not None
-    again(sb)
-    sb.play.cast("Relentless Slash", clock.now, False)
-    assert picked(sb) == "Relentless Slash"                          # its +30% is waiting
-    again(sb)
-    clock.advance(assassin.RELENTLESS_KEEP + 1)
-    sb.pts_at = clock.now
-    assert picked(sb) == "Rapid Sting"                               # the +30% ran out
 
 
 def test_a_long_fight_gets_puncture_and_slit_throat(clock: Clock) -> None:
@@ -153,11 +158,25 @@ def test_a_long_fight_gets_puncture_and_slit_throat(clock: Clock) -> None:
     assert picked(sb, hp=big, maxhp=big) == "Slit Throat"
 
 
-def test_blade_fury_dance_only_on_four_or_more(clock: Clock) -> None:
-    _b, sb = book(clock, ["Blade Strike", "Blade Fury Dance", "Relentless Slash"], points=20)
-    assert picked(sb, pack=4, dist=2.0) == "Blade Fury Dance"
-    _b, sb = book(clock, ["Blade Strike", "Blade Fury Dance", "Relentless Slash"], points=20)
-    assert picked(sb, pack=3, dist=2.0) == "Relentless Slash"
+def test_blade_fury_dance_on_three_or_more(clock: Clock) -> None:
+    kit = ["Blade Strike", "Blade Fury Dance", "Relentless Slash", "Fan of Knives"]
+    _b, sb = book(clock, kit, points=20)
+    assert picked(sb, pack=3, dist=2.0) == "Blade Fury Dance"
+    _b, sb = book(clock, kit, points=20)
+    assert picked(sb, pack=2, dist=2.0) == "Fan of Knives"            # two: the free sweep
+
+
+def test_a_pack_gets_its_sweep_inside_a_window_too(clock: Clock) -> None:
+    _b, sb = book(clock, KIT + ["Blade Fury Dance"], points=20)
+    assert sb.play is not None
+    sb.play.cast("Kidney Strike", clock.now, False)
+    sb.used[sb.cd_group(sb.skill("Kidney Strike") or {})] = clock.now
+    assert picked(sb, pack=3, dist=2.0) == "Blade Fury Dance"
+    _b, sb = book(clock, KIT, points=20)
+    assert sb.play is not None
+    sb.play.cast("Kidney Strike", clock.now, False)
+    sb.used[sb.cd_group(sb.skill("Kidney Strike") or {})] = clock.now
+    assert picked(sb, pack=2, dist=2.0) == "Fan of Knives"
 
 
 def test_the_player_s_whenever_ready_skill_still_goes_first(clock: Clock) -> None:
@@ -219,12 +238,13 @@ def test_nothing_is_kept_without_a_fresh_reading_or_after_a_refusal(clock: Clock
     assert not sb.play.holds(x, clock.now)
 
 
-def test_nothing_is_kept_in_a_critical_window(clock: Clock) -> None:
+def test_combos_are_kept_for_shriek_in_a_critical_window_too(clock: Clock) -> None:
     _b, sb = book(clock, SHRIEK_KIT, points=12)
     assert sb.play is not None
     sb.play.cast("Kidney Strike", clock.now, False)
     sb.used[sb.cd_group(sb.skill("Kidney Strike") or {})] = clock.now
-    assert picked(sb) == "Relentless Slash"           # its combos come back: Shriek loses nothing
+    assert sb.play.holds(sb.skill("Relentless Slash") or {}, clock.now)    # half its casts don't crit
+    assert picked(sb) not in ("Relentless Slash", "Rapid Sting")
 
 
 def test_shriek_itself_and_free_skills_are_never_held(clock: Clock) -> None:
@@ -377,12 +397,12 @@ def test_no_shadow_steps_near_on_a_beast_or_for_another_class(monkeypatch: pytes
 
 
 # ---------------------------------------------------------------- a whole fight against the pretend game
-def test_a_fight_opens_with_kidney_strike_and_slashes_through_the_window(clock: Clock) -> None:
+def test_a_fight_opens_with_kidney_strike_and_uses_both_spenders(clock: Clock) -> None:
     from conftest import fight
-    g, _b, _sb = fight(clock, KIT, seconds=12, crit=lambda name, n: True)
+    g, _b, _sb = fight(clock, KIT, seconds=12, crit=lambda name, n: n % 2 == 0)
     names = [x.rstrip("*") for x in g.log]
     assert names[0] == "Kidney Strike"
-    assert names[1:4] == ["Relentless Slash"] * 3
+    assert "Rapid Sting" in names and "Relentless Slash" in names
 
 
 # ---------------------------------------------------------------- after the reviews
@@ -413,7 +433,7 @@ def test_void_shift_doesn_t_take_shriek_s_combos_even_in_a_window(clock: Clock) 
     sb.play.cast("Kidney Strike", clock.now, False)
     assert sb.play.holds(sb.skill("Void Shift") or {}, clock.now)
     assert sb.play.holds(sb.skill("Rapid Sting") or {}, clock.now)
-    assert not sb.play.holds(sb.skill("Relentless Slash") or {}, clock.now)
+    assert sb.play.holds(sb.skill("Relentless Slash") or {}, clock.now)
 
 
 def test_leap_gouge_waits_for_combos_to_spend_in_its_window(clock: Clock) -> None:
@@ -450,7 +470,84 @@ def test_a_window_on_a_dying_monster_is_fine_when_another_is_there(clock: Clock)
     assert picked(sb, pack=2, hp=10000, maxhp=50000) == "Kidney Strike"
 
 
-def test_relentless_slash_before_rapid_sting_while_shriek_is_up(clock: Clock) -> None:
+def test_shriek_up_still_lets_rapid_sting_go_when_it_is_up(clock: Clock) -> None:
     _b, sb = book(clock, ["Blade Strike", "Relentless Slash", "Rapid Sting", "Piercing Shriek"], points=16)
     sb.used["Piercing Shriek"] = clock.now - 5
-    assert picked(sb) == "Relentless Slash"
+    assert picked(sb) == "Rapid Sting"                 # Shriek multiplies the stat: Relentless still costs
+
+
+# ---------------------------------------------------------------- every cast to the field log
+def field_rows(kind: str) -> list[dict[str, Any]]:
+    import glob
+    import json
+    import os
+
+    from unclefarmer import paths
+    rows: list[dict[str, Any]] = []
+    for path in glob.glob(os.path.join(paths.LOGS, "field-*.jsonl")):
+        with open(path, encoding="utf-8") as f:
+            rows += [r for r in map(json.loads, f) if r.get("kind") == kind]
+    return rows
+
+
+def test_every_cast_goes_to_the_field_log_with_its_critical_hits(clock: Clock) -> None:
+    g = Game(clock, KIT, crit=lambda name, n: name == "Kidney Strike")
+    b = Bot(g, {"points_key": ""})
+    sb = combat.SkillBook(as_parts(b))
+    assert g.press("Kidney Strike")
+    clock.advance(0.3)
+    sb.read_casts(ME)
+    clock.advance(1.5)
+    assert g.press("Relentless Slash")
+    clock.advance(0.3)
+    sb.read_casts(ME)
+    rows = field_rows("cast")
+    assert [r["skill"] for r in rows] == ["Kidney Strike", "Relentless Slash"]
+    kidney, slash = rows
+    assert kidney["crit"] is True and kidney["crits"] == kidney["hits"] >= 1
+    assert slash["crit"] is False and slash["crits"] == 0
+    assert kidney["boost"] is False and slash["boost"] is True       # Kidney Strike's 10 s were on
+    assert slash["points"] is None                                   # no T key: no combos to show
+    assert slash["ms"] > kidney["ms"] and "streak" in slash and "shriek" in slash
+
+
+def test_a_t_key_reading_goes_to_the_field_log_and_casts_carry_the_combos(clock: Clock) -> None:
+    _b, sb = book(clock, KIT)
+    sb.take_points({"points": {"n": 12, "age_ms": 0}})
+    sb.take_points({"points": {"n": 12, "age_ms": 0}})               # the same answer again: one row
+    rows = field_rows("points")
+    assert [r["n"] for r in rows] == [12]
+    clock.advance(0.5)
+    sb._record_cast("Rapid Sting", clock.now, [[-5, 5, 40000]], True)
+    cast = field_rows("cast")[-1]
+    assert cast["points"] == 12 and cast["dmg"] == 40000 and cast["crits"] == 1
+
+
+def test_a_cast_read_after_a_newer_reading_has_no_combos_before_it(clock: Clock) -> None:
+    """A Relentless Slash at 10.0 s, a reading of 4 at 10.3 s, the cast read at 10.4 s: the 4
+    already counts it, so it isn't what the combos were before."""
+    _b, sb = book(clock, KIT)
+    cast_at = clock.now
+    clock.advance(0.3)
+    sb.take_points({"points": {"n": 4, "age_ms": 0}})
+    clock.advance(0.1)
+    sb._record_cast("Relentless Slash", cast_at + 0.01, [[-5, 1, 30000]], False)
+    assert field_rows("cast")[-1]["points"] is None
+
+
+def test_the_agent_s_backlog_of_casts_isn_t_logged_again_by_a_new_book(clock: Clock) -> None:
+    _b, sb = book(clock, KIT)
+    sb._record_cast("Rapid Sting", clock.now - 60, [[-5, 1, 40000]], False)    # a cast of the last run
+    assert field_rows("cast") == []
+    sb._record_cast("Rapid Sting", clock.now + 1, [[-5, 1, 40000]], False)
+    assert len(field_rows("cast")) == 1
+
+
+def test_another_class_s_casts_go_to_the_log_without_the_assassin_s_fields(clock: Clock) -> None:
+    g = Game(clock, ["Shadow Arrow"], crit=lambda name, n: False)
+    b = Bot(g, {"points_key": ""})
+    sb = combat.SkillBook(as_parts(b))
+    assert sb.play is None
+    sb._record_cast("Shadow Arrow", clock.now, [[-5, 1, 9000], [-6, 2, 0]], False)
+    row = field_rows("cast")[-1]
+    assert row["hits"] == 2 and row["crits"] == 0 and row["dmg"] == 9000 and "boost" not in row

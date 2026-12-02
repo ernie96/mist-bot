@@ -82,6 +82,7 @@ ACTIONS: tuple[Action, ...] = (
     Action("tools_gem", T, N_("&Gem Maker"), "Ctrl+G"),
     Action("tools_breaker", T, N_("Gem Brea&ker"), "Ctrl+Shift+B"),
     Action("tools_potions", T, N_("P&otion Maker"), "Ctrl+Shift+O"),
+    Action("tools_craftgear", T, N_("Craft e&quipment"), "Ctrl+Shift+Q"),
     Action("tools_enhance", T, N_("&Equipment Enhancer"), "Ctrl+Shift+E"),
     Action("tools_chores", T, N_("&Daily chores"), "Ctrl+Shift+D"),
     Action("tools_gather", T, N_("Gathe&ring"), "Ctrl+Shift+F"),
@@ -135,6 +136,7 @@ ACTIONS: tuple[Action, ...] = (
     Action("help_changelog", H, N_("Change&log")),
     Action("help_updates", H, N_("Check for &updates")),
     Action("help_contact", H, N_("Contact the &developer")),
+    Action("help_report", H, N_("&Prepare a report for the developers")),
     Action("help_telegram", H, N_("&Telegram updates channel"), quiet=True),   # the fork's: a channel
     Action("help_donate", H, N_("D&onate")),                                  # the fork's
     Action("help_about", H, N_("&About Uncle Farmer")),

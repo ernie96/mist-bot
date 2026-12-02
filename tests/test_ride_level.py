@@ -182,6 +182,8 @@ def test_a_ride_that_fails_for_another_reason_is_tried_once_more_as_before() -> 
     assert avoid == set() and failed == {leg["id"]: 1}            # once more before leaving it out
     assert bottravel.rides_too_high(who) == {}
     TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
+    assert avoid == set() and failed == {leg["id"]: 2}            # three asks in all, as talk() has
+    TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
     assert leg["id"] in avoid
 
 
@@ -191,3 +193,63 @@ def test_a_ride_left_out_for_the_level_stays_out_of_the_next_plans() -> None:
     plan_legs: Any = TravelMixin._plan_legs
     legs: list[dict[str, Any]] = plan_legs(as_bot(who), TULIP, VIOLET, None, set())
     assert airship(TULIP, VIOLET)["id"] not in ride_ids(legs)
+
+
+# ---------------------------------------------------------------- a miss told in seconds, not 15
+class Boarding:
+    """What TravelMixin._ride uses: the NPC's menu, one choice, then the game moves us (or not)."""
+
+    BOARD_WAIT = TravelMixin.BOARD_WAIT
+    _ride_row = TravelMixin._ride_row
+    _menu_has = TravelMixin._menu_has
+    _boarded = TravelMixin._boarded
+
+    def __init__(self, boards_after: float | None) -> None:
+        from conftest import Clock
+        self.clock = Clock()
+        self.boards_after = boards_after      # seconds after the choice the game moves us; None: never
+        self.chosen_at: float | None = None
+        self.lines: list[str] = []
+        self.p: dict[str, Any] = {}
+
+    def talk(self, npc: str, at: Any = None, stand: Any = None) -> bool:
+        return True
+
+    def choose(self, row: str, keys: bool = False) -> dict[str, Any]:
+        self.chosen_at = self.clock.time()
+        return {}
+
+    def dialog(self) -> dict[str, Any]:
+        return {"open": 0, "top": None}           # the menu closed with the choice
+
+    def map_id(self) -> int:
+        moved = (self.boards_after is not None and self.chosen_at is not None
+                 and self.clock.time() - self.chosen_at >= self.boards_after)
+        return VIOLET if moved else TULIP
+
+    def settled_map(self) -> int:
+        return self.map_id()
+
+    def sleep(self, seconds: float) -> None:
+        self.clock.advance(seconds)
+
+    def log(self, line: str, speak: bool = False) -> None:
+        self.lines.append(line)
+
+    def close_dialogs(self) -> None:
+        pass
+
+
+def test_a_ride_the_game_didn_t_take_is_told_in_board_wait_not_fifteen_seconds() -> None:
+    """Boarding comes 0.10-0.15 s after the menu closes (cable cars and airships, measured live):
+    a miss used to cost 15 s, and three asks would have cost 45."""
+    who = Boarding(None)
+    leg = leg_of(airship(TULIP, VIOLET))
+    assert TravelMixin._ride(as_bot(who), {**leg, "choose": "Go to"}, TULIP) is False
+    assert who.clock.time() - 1000.0 < TravelMixin.BOARD_WAIT + 1.0
+
+
+def test_a_ride_that_boards_at_once_is_still_taken() -> None:
+    who = Boarding(0.15)
+    leg = leg_of(airship(TULIP, VIOLET))
+    assert TravelMixin._ride(as_bot(who), {**leg, "choose": "Go to"}, TULIP) is True

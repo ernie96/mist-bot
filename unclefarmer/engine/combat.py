@@ -24,7 +24,7 @@ import math
 import os
 import re
 
-from .. import gamekeys, jsonio as json, paths
+from .. import applog, gamekeys, jsonio as json, paths
 from ..clock import clock_for
 from ..i18n import _
 from . import assassin
@@ -306,6 +306,7 @@ class SkillBook:
     pts: int | None = None   # see __init__: the last T-key reading of rage / marks / combos
     pts_at = 0.0
     pts_delta = 0
+    born = 0.0                                   # see __init__: casts before it aren't logged
     combos: combo_rules.Combos | None = None     # see __init__
     play: assassin.Play | None = None            # the Assassin's own order (load)
     last_gcd_cast: tuple[str, float] | None = None
@@ -364,6 +365,9 @@ class SkillBook:
         self.pts = None          # the last reading
         self.pts_at = 0.0        # when the game answered it (clock_for(self.b).time())
         self.pts_delta = 0       # what our casts since then added (rage) or took away
+        # The agent keeps our last 256 casts and a new book reads them all once: the field log
+        # takes only the casts from its making on, so no cast goes there twice.
+        self.born = clock_for(self.b).time()
         self._pending_channelling = False
         self._available_to_channel_without_penalty = False
         self.load()
@@ -670,6 +674,7 @@ class SkillBook:
         # Execute just cast still looked affordable). Answers come at least points_every apart.
         if abs(at - self.pts_at) > 0.5 or int(p["n"]) != self.pts:
             self.pts, self.pts_at, self.pts_delta = int(p["n"]), at, 0
+            self.note_points_read(self.pts, at)
 
     def points(self, now: float | None = None) -> int | None:
         """Rage / marks / combos now: the last reading plus what our casts did since; None when
@@ -892,6 +897,7 @@ class SkillBook:
                 for k in sorted(self.landed, key=lambda k: self.landed[k])[:100]:
                     del self.landed[k]
         self._note_frozen(info, [h for h in hits if h[1] & 7 != 2], t)
+        self._record_cast(name, t, hits, crit)
         self._count_points(name, t, info, touched, crit)
         self.used[name] = t
         if info.get("role") not in CALM_ROLES:
@@ -902,6 +908,29 @@ class SkillBook:
             self.combos.cast(name, t, target, crit, touched, info)
         if self.play is not None:
             self.play.cast(name, t, crit)
+
+    def _record_cast(self, name: str, t: float, hits: list[list[int]], crit: bool) -> None:
+        """One cast of ours to the field log (kind "cast"): when (the game's time, in ms), how many
+        hits and critical hits, the damage, the rage or combos before it (None: no fresh T-key
+        reading), and for an Assassin whether Kidney Strike or Leap Gouge's critical hits, Piercing
+        Shriek, and how many Relentless Slashes in a row were on. A player's log then tells what
+        the texts can't: how often a skill really crits, what a cast does to the combos. Casts from
+        before this book (the agent's backlog) are left out; the combos are None for a cast older
+        than the last reading too: that reading already counts it, so it isn't "before"."""
+        if t < self.born:
+            return
+        rec: dict[str, object] = {
+            "kind": "cast", "who": getattr(self.b, "character", None), "ms": int(t * 1000), "skill": name,
+            "crit": crit, "hits": len(hits), "crits": sum(1 for h in hits if h[1] & 7 == combo_rules.CRIT),
+            "dmg": sum(h[2] for h in hits if len(h) >= 3), "points": self.points(t) if t > self.pts_at else None,
+        }
+        if self.play is not None:
+            rec.update(boost=self.play.in_window(t), shriek=self.play.shriek_up(t), streak=self.play.streaking(t))
+        applog.field(rec)
+
+    def note_points_read(self, n: int, at: float) -> None:
+        """A new T-key reading (rage, marks, combos) to the field log (kind "points")."""
+        applog.field({"kind": "points", "who": getattr(self.b, "character", None), "ms": int(at * 1000), "n": n})
 
     def _time_cast(self, name: str, t: float, info: Skill) -> None:
         """The global cooldown measured from the gaps between our casts, and the press confirmed."""

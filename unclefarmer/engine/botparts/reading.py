@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any
 from ... import gamemem, jsonio
 from ...errors import carry_on
 from ...i18n import _
-from .base import (STOPPING, GameBroken, GameLost, Stopped, WrongCharacter)
+from .. import takeback
+from .base import (STOPPING, GameBroken, GameLost, PausedUnread, Stopped, WrongCharacter)
 from ...clock import Flag, StopFlag
 from ...link import GameLink
 from .parts import as_bot, Parts
@@ -43,6 +44,7 @@ class ReadingMixin(Parts):
     CONNECTION_GONE = ("noplayer:", "noworld:")
     RECONNECT_GRACE = 30.0
     RECONNECT_RETRY = 10.0
+    WAITING_EVERY = 60.0     # seconds between two lines saying the game is still waited for
 
     PHASES = ("search", "approach", "select", "fight", "rest", "town")
 
@@ -61,6 +63,9 @@ class ReadingMixin(Parts):
     agent_state: bool
     resumed_at = 0.0      # when a pause last ended (check)
     pause_moves = 0       # pauses the player moved the character in: walks plan again on a change
+    # a reading for the results alone (PausedUnread): "pause" on the way into a pause, "end" once the
+    # farm or the run is over; "" for every other one, which waits for the game
+    _once = ""
     broken = None        # why the game stopped working, once it has (GameBroken)
     _health_at = 0.0
     _memory_at = 0.0
@@ -183,6 +188,9 @@ class ReadingMixin(Parts):
         the way out the casts and deaths the game reported meanwhile are read and dropped, so the
         kill counter never takes them for ours."""
         tally = getattr(self, "tally", None)
+        once = self._once
+        if paused:
+            self._once = "pause"
         try:
             if not paused:
                 tracker = getattr(self, "kill_tracker", None)
@@ -191,10 +199,20 @@ class ReadingMixin(Parts):
                     tracker.update(me["id"])
             if tally is not None:
                 (tally.pause if paused else tally.resume)(self)
+        except PausedUnread:            # the connection dropped: paused all the same, with no reading
+            if tally is not None:
+                tally.pause(None)
+        except STOPPING:                # going on found the run over (the day's end, the game lost)
+            if tally is not None:
+                tally.switch(None, None if paused else tally.before_pause)
+            if not paused:
+                raise                   # swallowed, the daily stop never came again: it fires once
         except Exception as e:          # a reading is a convenience; never stop a run for it
             carry_on(e, "the results around a pause")
             if tally is not None:
                 tally.switch(None, None if paused else tally.before_pause)
+        finally:
+            self._once = once
 
     def check_game(self, force: bool = False) -> None:
         """Every few seconds (at once with force, as at a stuck): has the game run out of memory?
@@ -274,29 +292,82 @@ class ReadingMixin(Parts):
             self.clock.wait(self._stop, min(0.1, max(0.0, end - self.clock.time())))
         self.check()
 
+    def _kick_code(self) -> int:
+        """Why the server ended the game's connection (takeback), 0 when it isn't known."""
+        if getattr(self, "agent_version", 0) < takeback.AGENT_KICKED:
+            return 0
+        answer = self._game.json("kicked")
+        code = answer.get("code") if jsonio.is_object(answer) else None
+        return code if isinstance(code, int) else 0
+
+    def _log_back_in(self) -> float | None:
+        """One try at bringing our character back into the game: None when it is back, else the
+        seconds until the next try may come. GameLost when the server won't let the account in."""
+        reconnect = getattr(self, "reconnect", None)
+        if reconnect is None or self._stop.is_set() or self._pause.is_set():
+            return self.RECONNECT_RETRY     # (stopped or paused, the character is whoever's has it)
+        code = self._kick_code()
+        no = takeback.refused(code)
+        if no is not None:
+            raise GameLost(_("the server ended the connection: {why}", why=no), connection=True, refused=code)
+        back: takeback.TakeBack = self.__dict__.setdefault("take_back", takeback.TakeBack())
+        name = getattr(self, "character", None) or _("the character")
+        if code == takeback.ELSEWHERE or back.out:      # (a try of ours that failed has its own reason)
+            back.gone(self.clock.time())
+            ours: Callable[[], bool] | None = getattr(self, "taken_by_us", None)
+            if ours is not None and ours():
+                raise GameLost(_("{name}'s account is played in another game on this PC", name=name),
+                               connection=True, refused=takeback.ELSEWHERE)
+            wait = back.wait(self.clock.time())
+            if wait > 0:
+                if self.daily_stop_at and self.clock.time() >= self.daily_stop_at:
+                    raise GameLost(_("{name} was logged in from somewhere else, and the day's farming is over",
+                                     name=name), connection=True, refused=takeback.ELSEWHERE)
+                if wait >= takeback.LATER:         # (a wait gone on with was said when it began)
+                    self.log(_("{name} was logged in from somewhere else again: trying to take it back in "
+                               "{n} minutes", name=name, n=round(wait / 60)), speak=True)
+                return wait
+            if back.kicked():
+                self.log(_("{name} was logged in from somewhere else: taking it back", name=name), speak=True)
+        self.note_lost_screen()
+        return None if reconnect() else self.RECONNECT_RETRY
+
     def _read(self, line: str, good: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
         began = self.clock.time()
         next_reconnect = began + self.RECONNECT_GRACE
+        say_at = began + self.WAITING_EVERY
         while True:
             r = self._game.json(line)
+            back: takeback.TakeBack | None = self.__dict__.get("take_back")
             if good(r):
+                if back is not None and back.out:
+                    back.done(self.clock.time())
                 return r
             why = (r.get("error") if jsonio.is_object(r) else None) or "?"
-            if why.startswith(self.CONNECTION_CLOSED) and next_reconnect == began + self.RECONNECT_GRACE:
+            if self._once == "pause" or (self._once and why.startswith(self.CONNECTION_GONE)):
+                raise PausedUnread(why)
+            taken = back is not None and back.out
+            if ((why.startswith(self.CONNECTION_CLOSED) or (taken and why.startswith("noplayer: id 0 ")))
+                    and next_reconnect == began + self.RECONNECT_GRACE):
                 # the connection is gone for sure (the agent waited 5 s): no grace before logging back in
                 next_reconnect = began
             if why.startswith(self.CONNECTION_GONE) and self.clock.time() > next_reconnect:
                 # The agent refuses while the game's connection is still up (the server only took
                 # the character away for a while), so a refused try is tried again a little later.
-                reconnect = getattr(self, "reconnect", None)
-                next_reconnect = self.clock.time() + self.RECONNECT_RETRY
-                if reconnect is not None:
-                    self.note_lost_screen()
-                if reconnect is not None and reconnect():
-                    began = self.clock.time()
-                    next_reconnect = began + self.RECONNECT_GRACE
+                again = self._log_back_in()
+                now = self.clock.time()
+                if again is None:
+                    began, next_reconnect = now, now + self.RECONNECT_GRACE
                     continue
-            if not why.startswith(self.TRANSIENT) or self.clock.time() > began + self._patience(why):
+                next_reconnect = now + again
+                if again > self.RECONNECT_RETRY:
+                    began = next_reconnect        # waiting on purpose: the patience counts from the next try
+            if self.clock.time() >= say_at:
+                say_at = self.clock.time() + self.WAITING_EVERY
+                self.log(_("still waiting for the game: {why}", why=why))
+            held_off = back is not None and back.due is not None      # waiting for the next try, on purpose
+            if not held_off and (not why.startswith(self.TRANSIENT)
+                                 or self.clock.time() > began + self._patience(why, taken)):
                 if why.startswith(self.CONNECTION_GONE):
                     # our character is out of the game and logging back in didn't bring it back
                     raise GameLost(_("the game can't be read: {why}", why=why),
@@ -339,10 +410,11 @@ class ReadingMixin(Parts):
             seen = look
         return True
 
-    def _patience(self, why: str) -> float:
-        """How long a transient error may last before the run is given up."""
-        if why.startswith(self.CONNECTION_CLOSED):
-            return self.RECONNECT_FOR
+    def _patience(self, why: str, taken: bool = False) -> float:
+        """How long a transient error may last before the run is given up. taken: the character is
+        being taken back, so the account being in with no character yet is a login under way."""
+        if taken or why.startswith(self.CONNECTION_CLOSED):
+            return self.RECONNECT_FOR          # (taken: the server's queue may come before the character)
         if why.startswith("noplayer:") and not why.startswith("noplayer: id 0 "):
             return self.SELF_GONE_WAIT
         return 5.0
@@ -388,6 +460,7 @@ class ReadingMixin(Parts):
         self.same_character(s.get("self"))
         self._snap_at = self.clock.time()
         self._snap_self = s.get("self")
+        self._snap_seen = s.get("entities")     # whom a monster cast in the field log came from
         map_info = s.get("map")
         map_data: dict[str, Any] = map_info if jsonio.is_object(map_info) else {}
         self._snap_map_id = int(map_data["id"]) if isinstance(map_data.get("id"), int) else None
@@ -439,6 +512,8 @@ class ReadingMixin(Parts):
                     if "error" not in after and after.get("id") == m["id"]:
                         self.last_me = s
                         return m["id"]
+            if self._once == "pause":
+                raise PausedUnread("map 0")        # (the sleep below would pause again inside the pause)
             self.sleep(0.3)
         self.me()                 # still unreadable: stop with the game's own reason
         return self._map_now()

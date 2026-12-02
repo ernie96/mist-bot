@@ -42,6 +42,7 @@ class Frame:
 
     def __init__(self, showing: str | None) -> None:
         self.games: list[tuple[int, str | None, Any]] = [(7, showing, None)]
+        self.in_game: tuple[bool, str | None] | None = None   # the game's own answer, when set
         self.runs: dict[int, FakeRun] = {}
         self.items = [("plan", "Monkey"), ("plan", "Mermaid")]
         self.said: list[str] = []
@@ -58,6 +59,12 @@ class Frame:
 
     def refresh_games(self) -> None:
         pass
+
+    def game_character(self, pid: int) -> tuple[bool, str | None]:
+        """The game itself (link.character_in): here what it shows, unless a test says otherwise."""
+        if self.in_game is not None:
+            return self.in_game
+        return next(((True, name) for p, name, _w in self.games if p == pid), (False, None))
 
     def say(self, text: str, run: Any = None) -> None:
         self.said.append(text)
@@ -312,3 +319,22 @@ def test_the_next_character_comes_half_a_second_after_the_last_one(later: list[A
     assert f.started[-1][2] == B
     assert waits == [part.NEXT_MS, part.NEXT_MS] and part.NEXT_MS <= 500
     assert not hasattr(part, "gone_world") and not hasattr(part, "NOWORLD_WAIT")
+
+
+# ---------------------------------------------------------------- the game itself decides, not the list's rows
+def test_a_row_still_naming_the_last_character_is_not_logged_out_again(later: list[Any]) -> None:
+    chain.save(ROWS, "stay")
+    f = Frame(B)                                      # the row says B (a reading kept for the screen)...
+    f.in_game = (True, None)                          # ...the game itself: nobody in
+    f.start_chain()
+    go(later)
+    assert f.logged_out == [] and f.started == [(7, ("plan", "Monkey"), A)]
+
+
+def test_a_game_that_doesn_t_answer_never_has_its_character_logged_out(later: list[Any]) -> None:
+    chain.save(ROWS, "stay")
+    f = Frame(B)
+    f.in_game = (False, None)
+    f.start_chain()
+    go(later)
+    assert f.logged_out == [] and f.started == [] and f.chain_state is None

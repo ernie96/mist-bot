@@ -80,7 +80,10 @@ def note_way_out(b: object, inside: int, to_map: int, cell: tuple[float, float])
 
 class TravelMixin(Parts):
     traveling: bool
-    RIDE_TRIES = 2        # a transport NPC that fails this often in one trip is left out of it
+    RIDE_TRIES = 3        # a transport NPC that fails this often in one trip is left out of it (as talk())
+    BOARD_WAIT = 5.0      # seconds with no menu up and no map change before a ride is taken as failed:
+                          # boarding comes 0.10-0.15 s after the menu closes (measured live, cable cars
+                          # and airships, 2026-11-29); 15 s at most while a menu stays up
     # Seconds a stone (the hearthstone, a teleport stone) is given to change the map. Stones take us
     # at once - only the Mage's and the Elf's teleport spells channel (said by a player,
     # 2026-11-25) - so this only covers the new map loading. It was 25 s for the hearthstone (30 as
@@ -360,8 +363,8 @@ class TravelMixin(Parts):
                     return False
                 failed[leg["id"]] = failed.get(leg["id"], 0) + 1
                 if failed[leg["id"]] < self.RIDE_TRIES and self.map_id() == leg["map"]:
-                    # once more before walking the long way round: a walk across several maps
-                    # costs minutes, another try at the NPC seconds
+                    # again before walking the long way round: a walk across several maps
+                    # costs minutes, another try at the NPC seconds (a miss is told in BOARD_WAIT)
                     self.log(_("trying the {npc} once more", npc=leg["npc"]))
                     return False
                 avoid.add(leg["id"])
@@ -919,7 +922,14 @@ class TravelMixin(Parts):
                     self._vip_missed(leg)
                 return False
             self.choose(CONFIRM)
-        end = self.clock.time() + 15
+        return self._boarded(leg, mid)
+
+    def _boarded(self, leg: dict[str, Any], mid: int) -> bool:
+        """After the ride was chosen: True once the game has moved us (and the vehicle has carried
+        us on). A miss is told BOARD_WAIT seconds after the choice when no menu is up any more,
+        instead of 15 s every time (15 s at most while a menu stays up)."""
+        start = self.clock.time()
+        end = start + 15
         while self.clock.time() < end:
             if self.map_id() != mid:
                 here = self.settled_map()
@@ -934,6 +944,8 @@ class TravelMixin(Parts):
                 else:
                     self.sleep(1.0)
                 return True
+            if self.clock.time() - start >= self.BOARD_WAIT and not self.dialog().get("open"):
+                break                   # no menu and still here: the game didn't take us
             self.sleep(0.3)
         if leg.get("vip"):
             self._vip_missed(leg)

@@ -67,6 +67,7 @@ def action_menu_states(*, available: bool, running: bool, any_running: bool, has
         "character_export": True, "character_import": True,
         "tools_gem": available and not running, "tools_breaker": available and not running,
         "tools_potions": available and not running,
+        "tools_craftgear": available and not running,
         "tools_enhance": available and not running,
         "tools_keyboard": available and not running,
         "tools_chores": available and not running, "tools_gather": available and not running,
@@ -283,6 +284,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         tools_menu = menu(_("&Tools"), [command("tools_gem", lambda e: self.open_tool("gem")),
                            command("tools_breaker", lambda e: self.open_tool("break")),
                            command("tools_potions", lambda e: self.open_tool("potions")),
+                           command("tools_craftgear", lambda e: self.open_tool("craftgear")),
                            command("tools_enhance", lambda e: self.open_tool("enhance")),
                            command("tools_chores", lambda e: self.open_tool("chores")),
                            command("tools_gather", lambda e: self.open_tool("gather")),
@@ -357,6 +359,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
                           command("help_changelog", lambda e: self.show_changelog()),
                           command("help_updates", lambda e: self.check_updates()),
                           command("help_contact", lambda e: self.contact_developer()),
+                          command("help_report", lambda e: self.prepare_report()),
                           command("help_telegram", lambda e: self.join_telegram()),
                           command("help_donate", lambda e: self.donate()),
                           command("help_about", lambda e: info(self, about_text()))])
@@ -463,6 +466,12 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         from .contact import DonateDialog
         with DonateDialog(self) as d:
             d.ShowModal()
+
+    def prepare_report(self) -> None:
+        """Help, Prepare a report: the chosen days' logs, the agent's, profiles, plans and settings
+        in one zip (report.py), saved where the player says; built off the window's thread."""
+        from .reportdialog import prepare_report
+        prepare_report(self)
 
     def open_silencer(self) -> None:
         pid = self.selected_pid()
@@ -668,6 +677,11 @@ you want in the bag; for Medium and Large choose between making them from Smalls
 cheaper) or making them from their own recipe. Missing materials come from the town storehouse and
 the market, cheapest lots first and never above the most a piece you set for each material. Check
 only reads the real fees and says what it would do.
+Tools, Craft equipment (Ctrl+Shift+Q): a list of equipment pieces (level, class, piece, the
+recipe's quality, how many) crafted at your gang's Equipment Maker or a city blacksmith. A normal
+recipe makes any grade, crude to legendary; tick the grades to throw away and the ones that end a
+line, and keep the pieces with a bonus. Missing materials come from the storehouse and the market.
+Check only reads the fees and spends nothing.
 Tools, Gem Maker (Ctrl+G): make a gem (choose which, its level and how many, or as many as you
 can; it gets more Level 1 shards from the storehouse or the Shard Market when you let it), or make
 the most of your bag (every shard into gems, then every colour up as far as it goes). Tools, Equipment Enhancer (Ctrl+Shift+E): your

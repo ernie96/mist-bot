@@ -35,9 +35,9 @@ T = TypeVar("T")
 UI_WAIT = 30.0                      # seconds a tool waits for the window's thread
 CONFIRMED = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "gather", "dungeon", "lose_xp",
              "restock", "sell_collection", "sell_shards", "clean_bag",
-             "buy_collection"}   # jobs that spend, sell or throw away
+             "buy_collection", "craft_equipment"}   # jobs that spend, sell or throw away
 CHECKABLE = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "bounties", "gather", "dungeon",
-             "lose_xp", "buy_collection"}
+             "lose_xp", "buy_collection", "craft_equipment"}
 CHANNEL_NUMBERS = {"global": 0, "map": 1, "nearby": 2, "gang": 3, "team": 4, "international": 5,
                    "private_channel": 6}
 OFF_LIMITS = {"mcp_control", "mcp_raw_agent"}     # only the player changes who may control the bot

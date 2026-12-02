@@ -1,29 +1,25 @@
-"""The Assassin's way of fighting, worked out from the game's own skill and talent texts.
+"""The Assassin's way of fighting, from the game's skill and talent texts and a player's logs.
 
-Its strength is a ten-second window of certain critical hits: Kidney Strike ("Increase 100%
-Critical Hit for 10 seconds") and Leap Gouge (the same after its channel, then a teleport to the
-target) open it, and they share their 30 s cooldown. Relentless Slash costs 8 combos but
-"recover[s] 8 combos on critical hits", and each one hits the next 30% harder (4 times at most):
-inside the window it costs nothing and grows, so it is pressed again and again. Outside it,
-Piercing Shriek (+50% critical hit for the whole party for 2 minutes, 20 combos) is kept up - with
-half the hits critical, Relentless Slash pays for itself every other time - so combos are saved
-for it while it is down.
+Kidney Strike and Leap Gouge ("Increase 100% Critical Hit for 10 seconds", 30 s cooldown shared)
+and Piercing Shriek (+50% critical hit for every ally, the Assassin too, 2 minutes, 20 combos)
+multiply the character's own critical hit stat: they never make every hit critical (that would
+let Relentless Slash, which "recover[s] 8 combos on critical hits", loop for ever). An Assassin's
+log bore it out: 41-42% critical hits on every day before, 50% the day the bot opened 288 such
+windows, and Relentless Slash crit 49% of the time inside them.
 
-What a skill's "increase N points of physical attack" adds goes on top of the character's own
-attack, so a hit is worth (attack + N) and the texts alone can't rank everything. What they do
-settle: Relentless Slash is the best use of 8 combos once anything makes it crit (the window,
-Shriek) or its +30% is building; Rapid Sting (no refund, 6 s cooldown) is for a plain moment; Fan
-of Knives costs no combos at all, so a pack gets it whenever it is up; Blade Fury Dance spends 20
-for one sweep, so only a big pack (four or more) is worth that.
+So Relentless Slash is never free: at half the hits critical it costs about 4 combos for some
+35,000 (its +30% a cast builds up), the best use of a combo; Rapid Sting costs 8 for about 42,500,
+with its own 6 s cooldown, so it goes when it is up and combos are plenty (RAPID_KEEP); Blade
+Fury Dance hit 110,000-280,000 a cast on a pack; Fan of Knives costs no combos at all.
 
 The order (pick), after the player's own "whenever ready" skills:
-  1. in the window: Relentless Slash;
-  2. Kidney Strike with at least 8 combos to spend in its window (a window with nothing to spend is
-     lost), unless the target dies before it pays and no other monster is there to take the rest;
-  3. a long fight: Puncture and Slit Throat when they are not on the target;
-  4. two or more monsters in its arc: Fan of Knives; four or more round us: Blade Fury Dance;
-  5. Relentless Slash while it crits often (Shriek up) or its +30% is building, else Rapid Sting
-     when it is up, else Relentless Slash.
+  1. Kidney Strike with at least 8 combos to spend while its critical hits last, unless the target
+     dies before it pays and no other monster is there to take the rest;
+  2. a long fight: Puncture and Slit Throat when they are not on the target;
+  3. three or more monsters round us: Blade Fury Dance; two or more in its arc: Fan of Knives;
+  4. Rapid Sting when it is up and RAPID_KEEP combos are there (8 stay for a Relentless Slash), or
+     with no T-key reading;
+  5. Relentless Slash, else Rapid Sting.
 Then the usual picker (Blade Strike).
 
 Combos are saved for Shriek only for HOLD_MOST seconds in a row: if the bar never gets to 20 (a
@@ -31,12 +27,13 @@ smaller bar, combos that go with each monster - nothing in the texts says how th
 spends for HOLD_REST seconds and then tries again, instead of pressing Blade Strike for ever. A full
 bar is always spent.
 
-Leap Gouge opens the fight from 8-20 yards when nothing is hitting us (a hit breaks a channel) and
-there are combos for its window, and Shadow Steps (+50% speed) starts a walk to a monster more than
-12 yards off (fighting.py).
+Leap Gouge opens the fight from 15-20 yards when nothing is hitting us (a hit breaks a channel) and
+there are combos for its critical hits; nearer, walking up and Kidney Strike do as well (the same
+cooldown). Shadow Steps (+50% speed) starts a walk to a monster more than 12 yards off (fighting.py).
 
-Not in the texts, so guessed and easy to change: how long the +30% of Relentless Slash lasts
-(RELENTLESS_KEEP), and how combos come (the bot only reads them with the T key)."""
+Every cast goes to the field log with its critical hits and the combos before it (combat.py), so a
+player's log can settle what is still guessed: how long the +30% of Relentless Slash lasts
+(RELENTLESS_KEEP), how much the critical hits really rise, and how combos come."""
 
 from __future__ import annotations
 
@@ -77,17 +74,18 @@ SLIT = "Slit Throat"
 DETERMINATION = "Assassin's Determination"   # "Increase Maximum Combo by 2"
 SEAL_FATE = "Seal Fate"                      # "each critical hit gives you 1 additional combo"
 
-CRIT_WINDOW = 10.0       # seconds of 100% critical hit after Kidney Strike or Leap Gouge
+CRIT_WINDOW = 10.0       # seconds of doubled critical hit after Kidney Strike or Leap Gouge
 RELENTLESS_KEEP = 10.0   # seconds Relentless Slash's +30% is taken to wait for the next one (not in the text)
 RELENTLESS_MOST = 4      # "stacks 4 times at max"
 COMBO_MOST = 20          # the combo bar (22 with Assassin's Determination)
 KIDNEY_COMBOS = 8        # combos at hand for a critical window to be worth opening
 KIDNEY_HP = 25           # % HP under which a lone monster dies before the window pays
 KNIVES_HITS = 2          # monsters in Fan of Knives' arc for it to beat a single hit
-FURY_HITS = 4            # monsters round us for Blade Fury Dance's 20 combos
+FURY_HITS = 3            # monsters round us for Blade Fury Dance (110,000-280,000 a cast on a pack)
+RAPID_KEEP = 16          # combos for Rapid Sting when it is up: its 8, and 8 left for Relentless Slash
 HOLD_MOST = 20.0         # seconds in a row combos are saved for Piercing Shriek...
 HOLD_REST = 20.0         # ... then spent this long before saving again
-LEAP_FROM = 8.0          # yards: nearer, walking is as quick as the 2.5 s channel
+LEAP_FROM = 15.0         # yards: nearer, walking up and Kidney Strike open the same critical hits
 SPEED_FROM = 12.0        # yards: a walk to a monster this far starts with Shadow Steps
 
 
@@ -111,7 +109,7 @@ class Play:
         if name in (KIDNEY, LEAP_GOUGE):
             self.crit_until = t + CRIT_WINDOW
             if "window" not in self.told:
-                self.tell("window", _("{skill}: {seconds} s of critical hits for Relentless Slash", skill=name,
+                self.tell("window", _("{skill}: critical hits doubled for {seconds} s", skill=name,
                                       seconds=int(CRIT_WINDOW)))
         if name == RELENTLESS:
             self.streak = min(RELENTLESS_MOST, self.streaking(t) + 1)
@@ -178,11 +176,9 @@ class Play:
         return True
 
     def holds(self, x: Skill, now: float) -> bool:
-        """This combo spender waits: the combos go to Piercing Shriek first. Relentless Slash not in
-        a critical window: it gives its combos back there, so it costs Shriek nothing."""
+        """This combo spender waits: the combos go to Piercing Shriek first. Relentless Slash too:
+        no window makes every hit critical, so it costs combos there as anywhere."""
         if x["name"] == SHRIEK or not x.get("combo_cost"):
-            return False
-        if x["name"] == RELENTLESS and self.in_window(now):
             return False
         return self.keeping(now)
 
@@ -190,25 +186,25 @@ class Play:
     def pick(self, v: View, now: float) -> Skill | None:
         """The skill the Assassin's order wants now, from v.skills (ready, affordable, allowed), or None."""
         have = {s["name"]: s for s in v.skills if v.in_range(s)}
-        window = self.in_window(now)
-        if window and RELENTLESS in have:
-            return have[RELENTLESS]
         kidney = have.get(KIDNEY)
-        if kidney is not None and not window and self.window_pays(now) and self._lasts(v):
+        if kidney is not None and not self.in_window(now) and self.window_pays(now) and self._lasts(v):
             return kidney
         if v.big:
             for name in (PUNCTURE, SLIT):
                 if name in have and not v.running(have[name]):
                     return have[name]
-        knives = have.get(KNIVES)
-        if knives is not None and not window and v.area_hits(knives) >= KNIVES_HITS:
-            return knives
         fury = have.get(FURY)
         if fury is not None and v.area_hits(fury) >= FURY_HITS:
             return fury
-        if RELENTLESS in have and (self.streaking(now) or self.shriek_up(now)):
-            return have[RELENTLESS]
-        return have.get(RAPID) or have.get(RELENTLESS)
+        knives = have.get(KNIVES)
+        if knives is not None and v.area_hits(knives) >= KNIVES_HITS:
+            return knives
+        rapid = have.get(RAPID)
+        if rapid is not None and RELENTLESS in have:
+            points = self.book.points(now)
+            if points is None or points >= RAPID_KEEP:
+                return rapid
+        return have.get(RELENTLESS) or rapid
 
     @staticmethod
     def _lasts(v: View) -> bool:

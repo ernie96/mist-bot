@@ -528,6 +528,10 @@ def test_buying_collection_items_needs_confirm(piped: Callable[[Window], mcpserv
     assert no["ok"] is False and "confirm=true" in no["text"]
     assert b.call("run_tool", {"tool": "buy_collection", "check_only": True})["ok"] is True
     assert w.errands[-1][1] == "buy_collection check\n"
+    no = b.call("run_tool", {"tool": "craft_equipment"})                 # fees and materials: confirm
+    assert no["ok"] is False and "confirm=true" in no["text"]
+    assert b.call("run_tool", {"tool": "craft_equipment", "check_only": True})["ok"] is True
+    assert w.errands[-1][1] == "craft_equipment check\n"
 
 
 def test_run_tool_knows_every_job_the_triggers_know() -> None:

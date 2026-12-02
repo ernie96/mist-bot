@@ -160,7 +160,9 @@ following a player), the card is paused at once with the pause tick.
 - **Profession skills** (Z, X, C, then Space):
   - corpse harvesting, one of: Draw Blood (blood, for red potions), Skinning (pelts, for blue
     potions), Cut Flesh (jerky, for food); its key alone casts it at the selected target, which must
-    be a fresh corpse (a monster at exactly 0 HP) within 20 tiles - no Space; costs Vitality;
+    be a fresh corpse (a monster at exactly 0 HP) within 20 tiles - no Space; costs Vitality; any
+    fresh corpse will do, whoever killed it, as long as nobody harvested it first (the bot takes the
+    other players' too with Character settings, Fighting, Corpses, "Harvest every fresh corpse in sight");
   - production and collection, one of: Mining, Fishing, Collect Herbs, only in their areas (mining
     areas, lakes, herbal gardens, and the gang's own production area); an important source of
     arnebia;

@@ -322,9 +322,15 @@ class ProfileDialog(Dialog):
             _("Stop when &Vitality is down to (0: until it runs out):"), p.get("corpse_keep_vitality", 0), 0, 100)
         self.corpse_walk = f.check(_("Walk up to corpses further off, up to 20 steps awa&y (off: only the ones "
                                      "within 4.5 steps of where the fight ended)"), p.get("corpse_walk", True))
-        self.corpse_skill.Bind(wx.EVT_CHECKBOX,
-                               lambda e: (e.Skip(), self.corpse_walk.Enable(self.corpse_skill.GetValue())))
-        self.corpse_walk.Enable(self.corpse_skill.GetValue())
+        self.corpse_all = f.check(_("Harvest every fresh corpse in sight, not &just our kills (ours first, up to 8 "
+                                    "others after each kill)"), p.get("corpse_all", False))
+
+        def corpse_on(_e: object = None) -> None:
+            on = self.corpse_skill.GetValue()
+            self.corpse_walk.Enable(on)
+            self.corpse_all.Enable(on)
+        self.corpse_skill.Bind(wx.EVT_CHECKBOX, lambda e: (e.Skip(), corpse_on()))
+        corpse_on()
         f = group(panel, box, _("Experience cards to keep running while farming (the strongest ticked one in the bag "
                                 "first)"))
         ticked, _pause = xpcard.wanted(p)
@@ -909,6 +915,7 @@ class ProfileDialog(Dialog):
         p["corpse_skill"] = self.corpse_skill.GetValue()
         p["corpse_keep_vitality"] = self.corpse_vitality.GetValue()
         p["corpse_walk"] = self.corpse_walk.GetValue()
+        p["corpse_all"] = self.corpse_all.GetValue()
         p["xp_cards"] = [kind for kind, box in self.xp_cards if box.GetValue()]
         p["xp_card_pause"] = self.xp_card_pause.GetValue()
         p["stop_on_drop_time"] = self.drop_stop.GetValue()

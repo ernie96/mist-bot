@@ -198,9 +198,9 @@ def test_the_second_try_at_a_transport_chooses_with_the_keys() -> None:
     leg = leg_of(airship(TULIP, VIOLET))
     avoid: set[Any] = set()
     failed: dict[Any, int] = {}
-    TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
-    TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
-    assert who.ways == [False, True] and leg["id"] in avoid
+    for _ask in range(3):                                   # three asks in all, as talk() has
+        TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
+    assert who.ways == [False, True, True] and leg["id"] in avoid
 
 
 def test_without_the_setting_the_second_try_at_a_transport_is_the_direct_choice() -> None:
@@ -208,9 +208,9 @@ def test_without_the_setting_the_second_try_at_a_transport_is_the_direct_choice(
     leg = leg_of(airship(TULIP, VIOLET))
     avoid: set[Any] = set()
     failed: dict[Any, int] = {}
-    TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
-    TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
-    assert who.ways == [False, False] and leg["id"] in avoid
+    for _ask in range(3):                                   # three asks in all, as talk() has
+        TravelMixin._take_leg(as_bot(who), leg, avoid, failed)
+    assert who.ways == [False, False, False] and leg["id"] in avoid
 
 
 def test_a_ride_that_failed_logs_what_the_game_said() -> None:

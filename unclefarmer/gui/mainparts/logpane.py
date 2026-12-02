@@ -7,7 +7,7 @@ import time
 
 import wx
 
-from ... import speech
+from ... import applog, speech
 from ...engine.botparts.parts import Where
 from ...engine.runner import Run
 from ...i18n import _
@@ -122,4 +122,9 @@ class LogMixin(FrameParts):
                 self.say(_("Shutdown cancelled."))
 
     def say(self, text: str, run: Run | None = None) -> None:
+        """A line of the window's own (a tool, the arnebia transfer, the character chain between
+        two runs): shown, spoken, and in today's log file too, with the time - only the runs' own
+        lines reached the file, so a player's log had nothing of a transfer that stopped."""
         self._append(text, True, run)
+        who = (run.character or "") if run is not None else ""
+        applog.write("%s  %s%s" % (time.strftime("%H:%M:%S"), who + ": " if who else "", text))

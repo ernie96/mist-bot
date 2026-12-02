@@ -359,3 +359,36 @@ def test_a_connection_closed_mid_reply_stays_closed(monkeypatch: pytest.MonkeyPa
     sock.replies = [b'"rest"}\n']
     with pytest.raises(link.AgentError):
         a.send("ping")
+
+
+# ---------------------------------------------------------------- who is in a game, from the game itself
+@pytest.mark.parametrize("answer, expected", [
+    ({"ok": True, "self": {"name": "Hero"}, "map": {"name": "Town"}}, (True, "Hero")),
+    ({"ok": False, "error": "noplayer: id 0 not in the entity map"}, (True, None)),       # logged out
+    ({"ok": False, "error": "noworld: the game's connection is closed"}, (True, None)),   # login screen
+    ({"ok": False, "error": "noplayer: id 27378 not in the entity map"}, (False, None)),  # changing map
+    ({"ok": False, "error": "noworld: entity map is null"}, (False, None)),               # mid-change
+    ({"ok": False, "error": "noworld: not logged in"}, (True, None)),                      # no world yet
+    ({"ok": False, "error": "failed: something"}, (False, None)),
+    ({"ok": True}, (False, None)),                                                        # no self
+])
+def test_who_is_in_a_game_comes_from_the_game_itself(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any],
+                                                    expected: tuple[bool, str | None]) -> None:
+    asked: list[str] = []
+
+    class Game(StubAgent):
+        def json(self, line: str) -> Any:
+            asked.append(line)
+            return answer
+
+    monkeypatch.setattr(link, "AgentLink", Game)
+    assert link.character_in(7) == expected and asked[0] == "mem state"      # (then "server", for the key)
+
+
+def test_who_is_in_a_game_that_doesn_t_answer_is_not_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Gone(StubAgent):
+        def json(self, line: str) -> Any:
+            raise link.AgentError("closed")
+
+    monkeypatch.setattr(link, "AgentLink", Gone)
+    assert link.character_in(7) == (False, None)

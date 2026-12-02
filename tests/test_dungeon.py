@@ -49,6 +49,7 @@ class Game:
     def __init__(self, level: int=80, bag: dict[str, int] | None=None, pets: bool=True, menu: bool=True, lets_in: bool=True, moves_out: bool=True, pet_out: bool=False) -> None:
         self.clock = Clock()
         self.a = Agent(pet_out)
+        self.menu_up = False         # a menu still up after the choice (landed waits longer)
         self.p: dict[str, Any] = {"mp_use": True, "pets": [{"name": "Pixie Sparky", "use": pets}],
                                   "smart_skills": False, "use_key": "enter"}
         self.skillbook = None
@@ -134,6 +135,9 @@ class Game:
         if rows is not None and self.takes_summons:
             rows[self.cursor]["usable_at"] = -1
             self.did.append("pet out")
+
+    def dialog(self) -> dict[str, Any]:
+        return {"open": 1 if self.menu_up else 0}
 
     def wait_dialog(self, seconds: float) -> dict[str, Any] | None:
         return {"open": 1}
@@ -659,11 +663,15 @@ def test_the_landing_is_taken_the_moment_the_game_has_moved_us(shop: None, monke
     g.cave = "Scorpion Cave"
     g.mid = 1539                                  # moved in already
     assert dungeon.landed(as_bot(g), 1531) and g.slept == []      # no settling second on the timer
-    g.mid = 1531                                  # not let in: looked at till LANDING is over
+    g.mid = 1531                                  # not let in, no menu up: a miss in LANDING_NO_MENU
+    began = g.clock.now
+    assert not dungeon.landed(as_bot(g), 1531)
+    assert g.clock.now - began == pytest.approx(dungeon.LANDING_NO_MENU, abs=2 * dungeon.LANDING_LOOK)
+    assert set(g.slept) == {dungeon.LANDING_LOOK}
+    g.menu_up = True                              # a menu still up: looked at till LANDING is over
     began = g.clock.now
     assert not dungeon.landed(as_bot(g), 1531)
     assert g.clock.now - began == pytest.approx(dungeon.LANDING, abs=dungeon.LANDING_LOOK)
-    assert set(g.slept) == {dungeon.LANDING_LOOK}
 
 
 def test_a_pet_ready_soon_is_waited_for_at_the_door(shop: None, monkeypatch: pytest.MonkeyPatch) -> None:

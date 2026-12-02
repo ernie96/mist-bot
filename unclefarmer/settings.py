@@ -35,6 +35,8 @@ APP_DEFAULTS: dict[str, Any] = {
     "restart_lost_games": True,  # a game lost mid-run (closed, frozen) is opened again and the run carries on
     "shutdown_delay": 60,     # seconds of warning before the computer shuts down (shutdown /s /f /t N)
     "construction_lines": False,  # Construction scanner: a gang announcement puts each highland on its own line
+    "construction_taken": False,  # Construction scanner: highlands taken from other gangs are scanned too
+    "construction_publish": False,  # Construction scanner window: a scan publishes when it ends (as a schedule does)
     "check_updates": True,    # look for a new release on GitHub when the app starts
     "skip_version": "",       # a release the player said no to: not offered again at start
     "update_channel": "master",  # where updates come from: "master" (stable releases) or "dev" (development builds)
@@ -182,6 +184,7 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "corpse_skill": False,    # farming: the learned Draw Blood, Skinning or Cut Flesh on our kills (engine/corpses.py)
     "corpse_keep_vitality": 0,  # ... until Vitality is down to this (0: until it runs out)
     "corpse_walk": True,      # ... walking up to corpses further off than the skill reaches from where we stand
+    "corpse_all": False,      # ... and the other players' fresh corpses in sight too, not only our kills
     "xp_cards": None,         # farming: keep a card of these strengths running, the strongest first ([]: none;
                               # None: not carried over from xp_card_name yet) (engine/xpcard.py)
     "xp_card_pause": False,   # ... and pause it while a farming run is away from the monsters
@@ -316,6 +319,8 @@ class AppSettings(BaseModel):
     restart_lost_games: bool = APP_DEFAULTS["restart_lost_games"]
     shutdown_delay: int = APP_DEFAULTS["shutdown_delay"]
     construction_lines: bool = APP_DEFAULTS["construction_lines"]
+    construction_taken: bool = APP_DEFAULTS["construction_taken"]
+    construction_publish: bool = APP_DEFAULTS["construction_publish"]
     check_updates: bool = APP_DEFAULTS["check_updates"]
     skip_version: str = APP_DEFAULTS["skip_version"]
     update_channel: Literal["master", "dev"] = APP_DEFAULTS["update_channel"]
@@ -429,6 +434,7 @@ class Profile(BaseModel):
     corpse_skill: bool = PROFILE_DEFAULTS["corpse_skill"]
     corpse_keep_vitality: float = PROFILE_DEFAULTS["corpse_keep_vitality"]
     corpse_walk: bool = PROFILE_DEFAULTS["corpse_walk"]
+    corpse_all: bool = PROFILE_DEFAULTS["corpse_all"]
     xp_cards: list[float] | None = PROFILE_DEFAULTS["xp_cards"]
     xp_card_pause: bool = PROFILE_DEFAULTS["xp_card_pause"]
     open_chests: bool = PROFILE_DEFAULTS["open_chests"]

@@ -43,6 +43,7 @@ class Frame:
 
     def __init__(self, showing: str | None) -> None:
         self.games: list[tuple[int, str | None, Any]] = [(7, showing, None)]
+        self.in_game: tuple[bool, str | None] | None = None   # the game's own answer, when set
         self.runs: dict[int, FakeRun] = {}
         self.said: list[str] = []
         self.halves: list[tuple[str, str]] = []
@@ -57,6 +58,12 @@ class Frame:
 
     def refresh_games(self) -> None:
         pass
+
+    def game_character(self, pid: int) -> tuple[bool, str | None]:
+        """The game itself (link.character_in): here what it shows, unless a test says otherwise."""
+        if self.in_game is not None:
+            return self.in_game
+        return next(((True, name) for p, name, _w in self.games if p == pid), (False, None))
 
     def say(self, text: str, run: Any = None) -> None:
         self.said.append(text)
@@ -459,3 +466,31 @@ def test_the_next_character_comes_half_a_second_after_the_last_one_left(later: l
 def test_logging_out_doesn_t_wait_for_the_game_s_connection_to_close() -> None:
     import inspect
     assert "gone_world" not in inspect.getsource(part) and "noworld" not in inspect.getsource(part)
+
+
+# ---------------------------------------------------------------- the game itself decides, not the list's rows
+def test_a_row_still_naming_the_character_that_left_is_not_logged_out_again(later: list[Any]) -> None:
+    """Seen live: half a second after Switch account the window's row still said the main character
+    (a reading kept for the screen); the transfer logged it out again at the login screen."""
+    f = Frame(MAIN)                                   # the row says the main character...
+    f.in_game = (True, None)                          # ...the game itself: nobody in
+    f.start_transfer()
+    go(later)
+    assert f.logged_out == [] and f.halves == [("give", PAYER)]
+
+
+def test_a_row_saying_nobody_while_a_character_is_in_logs_it_out(later: list[Any]) -> None:
+    f = Frame(None)
+    f.in_game = (True, MAIN)
+    f.start_transfer()
+    go(later)
+    assert f.logged_out == [MAIN] and f.halves == []
+
+
+def test_a_game_that_doesn_t_answer_is_read_again_never_logged_out(later: list[Any]) -> None:
+    f = Frame(MAIN)
+    f.in_game = (False, None)
+    f.start_transfer()
+    go(later)
+    assert f.logged_out == [] and f.halves == [] and f.transfer_job is None
+    assert sum(1 for s in f.said if "isn't running any more" in s) == 1     # after MISSING_MOST readings

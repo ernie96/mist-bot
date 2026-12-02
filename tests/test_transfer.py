@@ -733,3 +733,110 @@ def test_a_take_out_slow_to_show_is_settled_by_the_next_half(world: World, monke
     transfer.take(as_bot(main(w)))
     st = state()
     assert st.pieces == 2 and not st.receiving()
+
+
+# ---------------------------------------------------------------- a breakdown list without the piece
+def _smith_list_misses(w: World, times: int) -> list[int]:
+    """The Blacksmith's breakdown list comes up empty the first `times` times it is asked for."""
+    real_rows, real_open = w._rows_smith_list, w._on_smith  # pyright: ignore[reportPrivateUsage]
+    opened: list[int] = []
+
+    def open_list(s: tuple[Any, ...], cmd: tuple[int, ...]) -> None:
+        opened.append(1)
+        real_open(s, cmd)
+
+    def rows(s: tuple[Any, ...]) -> list[list[dict[str, Any]]]:
+        return [[{"options": ["(nothing yet)"], "flags": 0}]] if len(opened) <= times else real_rows(s)
+    w._on_smith = open_list  # pyright: ignore[reportPrivateUsage]
+    w._rows_smith_list = rows  # pyright: ignore[reportPrivateUsage]
+    return opened
+
+
+def test_a_piece_missing_once_from_the_breakdown_list_is_asked_for_again(world: World) -> None:
+    """Seen in a player's game: 16 pieces broken, then the 17th wasn't on the list in time (and
+    broken at once on the next Start)."""
+    w = world
+    transfer.give(as_bot(payer(w)))
+    _smith_list_misses(w, 1)
+    b = main(w)
+    transfer.take(as_bot(b))
+    st = state()
+    assert st.pieces == 2 and not st.receiving() and st.taken == []
+    assert any("asking once more" in line for line in b.logged)
+    assert any("not on the breakdown list" in why for why in b.noted)   # the menu seen, in dialogs.log
+
+
+def test_a_piece_missing_twice_from_the_breakdown_list_stops_with_it_kept(world: World) -> None:
+    w = world
+    transfer.give(as_bot(payer(w)))
+    _smith_list_misses(w, 99)
+    b = main(w)
+    with pytest.raises(Stopped, match="didn't list the piece"):
+        transfer.take(as_bot(b))
+    st = state()
+    assert len(st.taken) == 2 and st.pieces == 0          # nothing lost: the next Start breaks them
+    assert sum("not on the breakdown list" in why for why in b.noted) == transfer.LIST_TRIES
+
+
+# ---------------------------------------------------------------- a merchant's list that doesn't open
+def _merchant_list_misses(w: World, times: int) -> list[int]:
+    """Purchase is chosen, and the merchant's list stays away the first `times` times."""
+    real_rows, real_open = w._rows_buy_list, w._on_merchant  # pyright: ignore[reportPrivateUsage]
+    opened: list[int] = []
+
+    def open_list(s: tuple[Any, ...], cmd: tuple[int, ...]) -> None:
+        if cmd == (1,):
+            opened.append(1)
+        real_open(s, cmd)
+
+    def rows(s: tuple[Any, ...]) -> list[list[dict[str, Any]]]:
+        return [[{"options": ["(nothing yet)"], "flags": 0}]] if len(opened) <= times else real_rows(s)
+    w._on_merchant = open_list  # pyright: ignore[reportPrivateUsage]
+    w._rows_buy_list = rows  # pyright: ignore[reportPrivateUsage]
+    return opened
+
+
+def test_a_merchant_s_list_that_didn_t_open_once_is_asked_for_again(world: World) -> None:
+    """Seen in the game: Purchase chosen, no list within 3 s, on a lap where every lap before had it."""
+    w = world
+    opened = _merchant_list_misses(w, 1)
+    b = payer(w)
+    transfer.give(as_bot(b))
+    assert len(opened) >= 2 and state().stored                # bought and stored after the second ask
+    assert any("asking once more" in line for line in b.logged)
+    assert any("the Purchase list didn't open" in why for why in b.noted)
+
+
+def test_a_merchant_s_list_that_never_opens_stops_with_nothing_bought(world: World) -> None:
+    w = world
+    _merchant_list_misses(w, 99)
+    b = payer(w)
+    with pytest.raises(Stopped, match="merchant's list didn't open"):
+        transfer.give(as_bot(b))
+    assert state().stored == [] and state().spent == 0
+
+
+def test_a_missed_menu_says_how_far_the_npc_was() -> None:
+    seen = {"ok": True, "self": {"x": 10.0, "y": 10.0},
+            "entities": [{"name": "Weapon Merchant", "x": 13.0, "y": 14.0}]}
+    lines: list[str] = []
+    noted: list[str] = []
+    from types import SimpleNamespace
+
+    def log(text: str, speak: bool = False) -> None:
+        lines.append(text)
+
+    def note(d: dict[str, Any], why: str) -> None:
+        noted.append(why)
+
+    def read(line: str) -> dict[str, Any]:
+        return seen
+
+    def closed() -> dict[str, Any]:
+        return {"open": 0}
+    b = SimpleNamespace(a=SimpleNamespace(json=read), log=log, note_dialog=note, dialog=closed)
+    transfer._missed(as_bot(b), "Weapon Merchant", "the Purchase list didn't open")  # pyright: ignore[reportPrivateUsage]
+    assert lines == ["Weapon Merchant was 5.0 yards off; menu open: none"] and noted == []
+    seen["entities"] = []
+    transfer._missed(as_bot(b), "Weapon Merchant", "the Purchase list didn't open")  # pyright: ignore[reportPrivateUsage]
+    assert lines[-1] == "Weapon Merchant was not in sight; menu open: none"

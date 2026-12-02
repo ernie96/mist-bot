@@ -72,6 +72,7 @@ class Parts:
     kind: str
     reconnect: Callable[[], bool] | None
     after_login: Callable[[], None] | None      # the run's keys and guards again after a login (runner)
+    taken_by_us: Callable[[], bool] | None      # our account is played in another game on this PC (runner)
 
     # ---------------------------------------------------------------- state the engine modules keep
     # on the bot for a run (pets, team heals, repairs, follow, gathering...): set where they are used,

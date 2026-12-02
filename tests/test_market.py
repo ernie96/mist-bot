@@ -644,3 +644,33 @@ def test_a_status_write_refused_for_a_moment_does_not_end_the_search(monkeypatch
     assert calls and st.last_write == 0.0
     with pytest.raises(OSError):
         st.end("done", "1 lot found")            # the last one must arrive
+
+
+# ---------------------------------------------------------------- a marketplace menu that didn't come
+def test_a_marketplace_menu_that_didn_t_come_once_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = shopper({})
+    real = s.m.top
+    visits: list[int] = []
+
+    def visit(b: Any, role: str | None, *a: Any, **k: Any) -> str:
+        visits.append(1)
+        return "Marketplace"
+    monkeypatch.setattr(market.town, "visit", visit)
+    s.m.top = lambda: real() if len(visits) >= 2 else None
+    top = market.open_market(cast(Any, s))
+    assert market.is_home(top) and len(visits) == 2
+    assert any("asking once more" in line for line in s.logged)
+
+
+def test_a_marketplace_menu_that_never_comes_still_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = shopper({})
+    visits: list[int] = []
+
+    def visit(b: Any, role: str | None, *a: Any, **k: Any) -> str:
+        visits.append(1)
+        return "Marketplace"
+    monkeypatch.setattr(market.town, "visit", visit)
+    s.m.top = lambda: None
+    with pytest.raises(Stopped, match="didn't open its menu"):
+        market.open_market(cast(Any, s))
+    assert len(visits) == market.OPEN_TRIES

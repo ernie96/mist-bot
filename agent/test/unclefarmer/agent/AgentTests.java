@@ -42,6 +42,8 @@ public final class AgentTests {
         everyCastSaysWhomItStruck(contract);
         aTickToZeroIsADeath();
         aClosedConnectionMeansOurCharacterIsGone();
+        theServersReasonForEndingTheConnectionIsKept();
+        aReconnectStartsFromTheSignInFormAndAlone();
         theDungeonReportIsReadAsTheGameReadsIt();
         professionRanksAreKeptFromTheLoginList();
         corpseSkillsTakeOnlyAFreshCorpseInReach();
@@ -1022,6 +1024,47 @@ public final class AgentTests {
         Memory.requireConnection(107000L, true);          // reconnected
         Memory.requireConnection(108000L, false);
         Memory.resetConnection();
+    }
+
+    /** IN op=1, one signed byte: why the server ends the connection (-11: logged in elsewhere). */
+    private static void theServersReasonForEndingTheConnectionIsKept() throws Exception {
+        Kicked.forget();
+        check(Kicked.at() == 0L && Kicked.reason(false) == 0, "nothing said: no reason");
+        World.inbound(new byte[] {1, -11});
+        long at = Kicked.at();
+        check(at > 0L && Kicked.reason(false) == -11, "logged in elsewhere, however late it is asked");
+        check(Kicked.reason(true) == 0, "connected again: no reason");
+        Memory.resetConnection();
+        Memory.requireConnection(at + 1000L, true);
+        check(Kicked.reason(false) == -11, "the channel closes a moment after the word");
+        Memory.requireConnection(at + Kicked.OVER_MS + 1L, true);
+        check(Kicked.reason(false) == 0, "still up later: another connection, and the word is over");
+        Memory.resetConnection();
+        World.inbound(new byte[] {1, -11});
+        World.inbound(new byte[] {1, -12});
+        check(Kicked.reason(false) == -12, "the newest reason counts");
+        World.inbound(new byte[] {1, 'b', 'y', 'e'});
+        check(Kicked.reason(false) == 0, "a text of the server's is no reason");
+        World.inbound(new byte[] {1, -11});
+        World.inbound(new byte[] {6, 0, 1, 0, 1, 1, 1, 'M', 'a', 'p'});
+        check(Kicked.reason(false) == 0, "in a world again: forgotten");
+        check(Kicked.json().startsWith("{\"ok\":true,\"code\":"), "the answer to `kicked`: " + Kicked.json());
+    }
+
+    /** What `reconnect` does to the sign-in screen, and the game's own reconnect it keeps out of. */
+    private static void aReconnectStartsFromTheSignInFormAndAlone() {
+        int[] message = {2, 0, -1, -1};
+        AutomaticLogin.signInForm(message);
+        check(java.util.Arrays.equals(message, new int[] {2, -1, -1, -1}), "the message over it closed, no Enter");
+        int[] playing = {3, 999, -1, -1};
+        AutomaticLogin.signInForm(playing);
+        check(playing[1] == -1 && playing[0] == 3, "or the dropped game left for the form");
+        check(AutomaticLogin.reconnecting(new StackTraceElement[] {
+                new StackTraceElement("game.w", "<init>", null, 1),
+                new StackTraceElement("game.o", "exceptionCaught", null, 1)}), "the game connects by itself");
+        check(!AutomaticLogin.reconnecting(new StackTraceElement[] {
+                new StackTraceElement("game.w", "<init>", null, 1),
+                new StackTraceElement("game.o", "decode", null, 1)}), "a login or a packet isn't that");
     }
 
     /** IN op=42 sets an entity's HP outside a cast (damage over time): id, HP now, the change, a

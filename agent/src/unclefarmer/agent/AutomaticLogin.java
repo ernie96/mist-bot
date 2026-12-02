@@ -22,7 +22,12 @@ final class AutomaticLogin {
     private static final long PICKER_TIMEOUT_MILLIS = 30000L;
     private static final long WORLD_TIMEOUT_MILLIS = 30000L;
     private static final Object LOCK = new Object();
+    /** A login still going after this long hangs in the game's own connecting (game.w waits for the
+     *  server's key with no limit): another one may start. Its own steps end within about 60 s. */
+    static final long HUNG_MILLIS = 180000L;
     private static volatile boolean running;
+    private static long runningSince;
+    private static int turn;
     private static volatile String status = "idle";
 
     private AutomaticLogin() { }
@@ -56,7 +61,7 @@ final class AutomaticLogin {
             return "{\"ok\":false,\"error\":\"invalid saved account\"}";
         }
         synchronized (LOCK) {
-            if (running) return "{\"ok\":false,\"error\":\"automatic login is already running\"}";
+            if (busy()) return "{\"ok\":false,\"error\":\"automatic login is already running\"}";
             // A client left over from a logout (Switch account) still names its account while its
             // connection is closed: taken for one connecting, no login was started and the picker
             // never came (live 2026-11-24, a wait's login back: "timed out waiting for character
@@ -72,11 +77,45 @@ final class AutomaticLogin {
                 problem = startSavedAccount(email);
                 if (problem != null) return "{\"ok\":false,\"error\":\"" + Protocol.jsonEscape(problem) + "\"}";
             }
-            running = true;
-            status = "waiting for character picker";
+            final int mine = begin("waiting for character picker");
+            if (!waitForPicker(id, mine)) return "{\"ok\":false,\"error\":\"automatic login could not start\"}";
         }
-        waitForPicker(id);
         return "{\"ok\":true,\"id\":" + id + ",\"state\":\"waiting for character picker\"}";
+    }
+
+    /** Is a login under way (and not hung)? Under LOCK. */
+    private static boolean busy() {
+        return running && System.currentTimeMillis() - runningSince < HUNG_MILLIS;
+    }
+
+    /** A login begins: its turn, which end() takes back. Under LOCK. */
+    private static int begin(String step) {
+        running = true;
+        runningSince = System.currentTimeMillis();
+        status = step;
+        return ++turn;
+    }
+
+    /** The login of that turn is over; one that hung and was passed by says nothing any more. */
+    private static void end(int mine) {
+        synchronized (LOCK) {
+            if (turn == mine) running = false;
+        }
+    }
+
+    /** Starts a login's thread: false when the game has no memory left for one (it would have
+     *  counted as running for ever). Under LOCK. */
+    private static boolean launch(Runnable login, String name, int mine) {
+        try {
+            Thread worker = new Thread(login, name);
+            worker.setDaemon(true);
+            worker.start();
+            return true;
+        } catch (Throwable t) {
+            Log.error("starting the login", t);
+            end(mine);
+            return false;
+        }
     }
 
     static String status() {
@@ -84,7 +123,17 @@ final class AutomaticLogin {
                 + Protocol.jsonEscape(status) + "\"}";
     }
 
-    /** Dismisses a connection-error screen, then invokes the selected account's native Login path. */
+    /**
+     * Logs a dropped game back in: the sign-in screen again (whatever message is over it), the
+     * selected account's native Login path, and the character brought back into the world. The game
+     * puts it straight back when it still knows who was playing; after a login elsewhere it has
+     * forgotten (game.i.E is 0) and shows the account's characters, as after any login. Only the
+     * first was waited for, so a character taken that way never came back (live 2026-12-02:
+     * connected, no character, "timed out loading character").
+     *
+     * Connected with no character yet (the list still up, or the server's queue before it), nothing
+     * is logged in again: the character is only chosen.
+     */
     static String reconnect(final String idText) {
         final int id;
         try { id = Integer.parseInt(idText); } catch (RuntimeException ignored) { return "{\"ok\":false,\"error\":\"invalid character id\"}"; }
@@ -92,43 +141,156 @@ final class AutomaticLogin {
         final String email = connected == null ? selectedAccount() : connected;
         if (id <= 0 || email == null) return "{\"ok\":false,\"error\":\"no saved account selected\"}";
         synchronized (LOCK) {
-            if (running) return "{\"ok\":false,\"error\":\"automatic login is already running\"}";
+            if (busy()) return "{\"ok\":false,\"error\":\"automatic login is already running\"}";
             // A character the server took away for a while (op 33, back with op 32) leaves the
-            // connection up: a second login on top of it would press Enter in the world and open
-            // another connection beside the live one. Only a dropped connection is reconnected.
-            if (connectionAlive()) return "{\"ok\":false,\"error\":\"the game is still connected\"}";
-            running = true; status = "dismissing connection error";
-            new Thread(new Runnable() { @Override public void run() { try {
-                Keys.tap("enter", 60L); Thread.sleep(300L); status = "logging in";
-                pointAtLogin();
-                String problem = startSavedAccount(email);
-                status = problem == null && waitForCharacter(id, System.currentTimeMillis() + WORLD_TIMEOUT_MILLIS)
-                        ? "ready" : (problem == null ? "timed out loading character" : problem);
-            } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); status = "cancelled"; }
-              finally { running = false; } } }, "Uncle Farmer reconnect").start();
+            // connection up: a second login on top of it would open another connection beside the
+            // live one. Only a dropped connection is logged in again.
+            final boolean connectedYet = connectionAlive();
+            if (connectedYet && selfKnown()) return "{\"ok\":false,\"error\":\"the game is still connected\"}";
+            // After a connection reset the game makes a new connection by itself (game.o): two at
+            // once mix up their keys, or put each other out.
+            if (!connectedYet && gameReconnecting()) {
+                return "{\"ok\":false,\"error\":\"the game is connecting again by itself\"}";
+            }
+            final Object left = Memory.selfObject();      // the character the dropped world still shows
+            final int mine = begin("logging in");
+            if (!launch(new Runnable() { @Override public void run() {
+                try {
+                    String problem = null;
+                    if (!connectedYet) {
+                        backToSignIn();
+                        closeMenus();
+                        problem = startSavedAccount(email);
+                    }
+                    if (problem == null) enterWorld(id, left);
+                    else status = problem;
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    status = "cancelled";
+                } finally {
+                    end(mine);
+                }
+            } }, "Uncle Farmer reconnect", mine)) return "{\"ok\":false,\"error\":\"the login could not start\"}";
         }
         return "{\"ok\":true,\"id\":" + id + "}";
     }
 
-    private static void waitForPicker(final int id) {
-        Thread worker = new Thread(new Runnable() {
+    /**
+     * After a reconnect's login: the character straight back in the world (a new one, not the one
+     * the dropped world left behind), or the account's characters, where it is chosen. Ends at once
+     * when the server refuses the login.
+     */
+    /** Does the game know which character it plays? Not after a login elsewhere, nor at the list. */
+    private static boolean selfKnown() {
+        try {
+            return Memory.selfId() != 0;
+        } catch (Memory.Unavailable e) {
+            return false;
+        }
+    }
+
+    /** Is the game making a new connection of its own (game.o.exceptionCaught, in its network thread)? */
+    private static boolean gameReconnecting() {
+        for (StackTraceElement[] stack : Thread.getAllStackTraces().values()) {
+            if (reconnecting(stack)) return true;
+        }
+        return false;
+    }
+
+    static boolean reconnecting(StackTraceElement[] stack) {
+        for (StackTraceElement e : stack) {
+            if (e.getClassName().equals("game.o") && e.getMethodName().equals("exceptionCaught")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The sign-in screen with its cursor on Log in, as the message's "Return to login" leaves it.
+     * Enter did that, and only while a message was up: with none (a try that failed before it), it
+     * pressed Log in itself, and our own login came on top of the game's.
+     */
+    private static void backToSignIn() {
+        Frame window = Memory.window();
+        if (window == null) return;
+        try {
+            signInForm((int[]) staticField(window.getClass(), "g"));
+        } catch (Throwable t) {
+            Log.error("going back to the sign-in screen", t);
+        }
+        pointAtLogin();
+    }
+
+    /** Win.g with nothing open over the sign-in form: [1] is the message's row, or 999 in the game
+     *  (the game sets that itself at each login). */
+    static void signInForm(int[] cursor) {
+        for (int n = 1; n < cursor.length; n++) cursor[n] = -1;
+    }
+
+    /**
+     * Closes the menus the dropped connection left open, as the game does when it changes maps. It
+     * keeps them through a kick: a character list among them was taken for the new login's, and a
+     * window like the settings kept the new list from ever opening.
+     */
+    private static void closeMenus() {
+        Frame window = Memory.window();
+        Object model = window == null ? null : field(window, Memory.WIN_WORLD);
+        Object menus = field(model, "U");
+        if (!(menus instanceof List)) return;
+        synchronized (model) {
+            ((List<?>) menus).clear();
+        }
+    }
+
+    private static void enterWorld(int id, Object left) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + PICKER_TIMEOUT_MILLIS;
+        while (System.currentTimeMillis() < deadline) {
+            if (inWorld(id, left)) {
+                status = ready();
+                return;
+            }
+            Object menu = activeCharacterMenu();
+            if (menu != null) {
+                status = choose(menu, id, left);
+                return;
+            }
+            if (Kicked.at() != 0L) {
+                status = refusal();
+                return;
+            }
+            Thread.sleep(50L);
+        }
+        status = "timed out loading character";
+    }
+
+    /** Chooses the character in the account's picker and waits for its world: the status it ends with. */
+    private static String choose(Object menu, int id, Object left) throws InterruptedException {
+        if (!hasCharacter(menu, id)) return "character is not in the account picker";
+        if (!select(menu, id)) return "character selection could not start";
+        status = "loading character";
+        if (waitForCharacter(id, left, System.currentTimeMillis() + WORLD_TIMEOUT_MILLIS)) return ready();
+        return Kicked.at() != 0L ? refusal() : "timed out loading character";
+    }
+
+    /** The server ended this login (its word is forgotten as each one begins). */
+    private static String refusal() {
+        return "the server ended the login (reason " + Kicked.reason(false) + ")";
+    }
+
+    /** The character is in: what ended the connection before is over. */
+    private static String ready() {
+        Kicked.forget();
+        return "ready";
+    }
+
+    private static boolean waitForPicker(final int id, final int mine) {
+        return launch(new Runnable() {
             @Override public void run() {
                 long deadline = System.currentTimeMillis() + PICKER_TIMEOUT_MILLIS;
                 try {
                     while (System.currentTimeMillis() < deadline) {
                         Object menu = activeCharacterMenu();
                         if (menu != null) {
-                            if (!hasCharacter(menu, id)) {
-                                status = "character is not in the account picker";
-                                return;
-                            }
-                            if (!select(menu, id)) {
-                                status = "character selection could not start";
-                                return;
-                            }
-                            status = "loading character";
-                            long worldDeadline = System.currentTimeMillis() + WORLD_TIMEOUT_MILLIS;
-                            status = waitForCharacter(id, worldDeadline) ? "ready" : "timed out loading character";
+                            status = choose(menu, id, null);
                             return;
                         }
                         Thread.sleep(50L);
@@ -138,23 +300,31 @@ final class AutomaticLogin {
                     Thread.currentThread().interrupt();
                     status = "cancelled";
                 } finally {
-                    running = false;
+                    end(mine);
                 }
             }
-        }, "Uncle Farmer automatic login");
-        worker.setDaemon(true);
-        worker.start();
+        }, "Uncle Farmer automatic login", mine);
     }
 
     /** The picker action only begins loading. Do not let the Python bot read the old empty world. */
-    private static boolean waitForCharacter(int id, long deadline) throws InterruptedException {
+    private static boolean waitForCharacter(int id, Object left, long deadline) throws InterruptedException {
         while (System.currentTimeMillis() < deadline) {
-            try {
-                if (Memory.selfId() == id && Memory.snapshot().startsWith("{\"ok\":true")) return true;
-            } catch (Memory.Unavailable ignored) { }
+            if (inWorld(id, left)) return true;
+            if (Kicked.at() != 0L) return false;      // put out again while it loaded
             Thread.sleep(50L);
         }
         return false;
+    }
+
+    /** Is the character in the world, and not the one `left` behind by a dropped connection? */
+    private static boolean inWorld(int id, Object left) {
+        try {
+            Object me = Memory.selfObject();
+            return me != null && me != left && Memory.selfId() == id
+                    && Memory.snapshot().startsWith("{\"ok\":true");
+        } catch (Memory.Unavailable ignored) {
+            return false;
+        }
     }
 
     /**
@@ -359,6 +529,7 @@ final class AutomaticLogin {
         if (window == null) return "no game window";
         File savedFile = new File("user", email);
         if (!savedFile.isFile()) return "this is not a saved account";
+        Kicked.forget();                  // from here on, the server's word is about this login
         try {
             Object model = field(window, Memory.WIN_WORLD);
             if (model == null) return "game model is not ready";

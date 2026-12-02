@@ -221,6 +221,15 @@ While a plan or a script runs, Uncle Farmer keeps note of where it is, every 20 
 
 **When the game is lost in the middle of a run** (it closed, crashed or froze, or the server logged the character out and logging back in failed), Uncle Farmer closes that game if it is still open, opens a new one, logs in to the same character and carries on where the run was. It says so each time. This happens at most 3 times a day of the game (00:00 GMT to 00:00 GMT) for each character; after that the run ends there. The character's account must be known: log in to it once by hand. To turn this off: **File → Settings → Farming day → When a game is lost during a run**.
 
+When someone logs in to the same account from another PC, the game puts the character out
+("Account is logging in elsewhere, you have been replaced offline"). Uncle Farmer says "Hero was
+logged in from somewhere else: taking it back", logs it back in inside the same game and carries
+on, which puts the other person out. If the character is taken three times in a row without staying
+ten minutes, the next tries are five minutes apart. To let someone play the character, pause or stop
+its run first: the bot never takes it back then, nor when the account is played in another game on
+the same PC (the run ends there). If the server refuses the account itself (banned, the game too
+old, the PC's clock wrong), the run ends and says why, and the game isn't opened again.
+
 When only the connection dropped (your internet for a few minutes), the game isn't closed at once:
 Uncle Farmer logs back in inside the same game, again and again, for up to 5 minutes. Before each
 try the log says what the game shows, and after a failed one why it failed. A game that came back
@@ -386,6 +395,13 @@ once, and one map at most every 10 minutes.
 out at the game's arrival sound, about 12 seconds after boarding, instead of waiting about 10
 seconds more for the game to put it out. An older agent that can't hear sounds tries the door once,
 15 seconds after boarding.
+
+The bot knows each field boss's death line from the game's own texts, even when someone else
+speaks it (Doctor Meow Meow for Doctor's Super Robot) or the game tells it as a story (Death Worm,
+Barbarian Tyrant); the demonized bosses of the Demon World have none. While it waits away from a
+boss, a short wait farms within 40 steps of where it came onto the other map; a longer one goes
+further, 0.4 steps for each second waited (120 steps for 5 minutes, 480 for 20), keeping clear of
+that map's boss and elite zones, and comes back from wherever it is when the boss dies.
 
 ### Talents for farming
 
@@ -776,6 +792,20 @@ Open **Tools, Potion Maker** or press **Ctrl+Shift+O**. It uses the Pharmacist i
 
 **Check only** walks to the Pharmacist, reads the real fees and says what it would make, fuse and buy, without spending anything.
 
+### Craft equipment
+
+Open **Tools, Craft equipment** or press **Ctrl+Shift+Q**. It crafts a list of equipment pieces at the **Equipment Maker** in a gang base's outer hall (your own gang's, or another gang's by its name) or at the nearest city's blacksmith. Every gang has its own fees and they are always lower than a city's, so the gang is the default; the city is used when the gang's can't be reached.
+
+- **List**: choose the level (30 to 100), the class, the piece and the quality of the recipe, how many (0: as many as there are materials for), and **Add to the list**. The list is crafted from top to bottom; change a line's number, move it up or down, or take it off. The materials one piece needs are shown with what your bag had at the last scan.
+- **Quality of the recipe**: a sophisticated, perfect or rare recipe always makes that grade; a normal one makes any grade, crude to legendary, which is how players hunt for a legendary piece.
+- **Materials**: take what is missing out of the town storehouse, buy what is still missing at the market (cheapest lots first, never above the most a piece you set for that material, and never above the run's gold limit), or both. When the bag runs out the bot brings another bagful and goes on. When the list is done (not when you stop it), the materials that came into the bag during the run and weren't used go back into the storehouse, if taking them out of it is ticked (if it is full they stay in the bag).
+- **Each piece**: throw away the grades you tick as they come; **Keep a piece with a bonus** keeps any piece with a bonus, whatever its grade (a piece whose bonus the game didn't tell is kept too, never thrown blind); put the pieces kept into the town storehouse. **End a line** when one of the grades you tick comes (for a normal recipe), and, if you want, **stop the whole run** when a piece with a bonus comes. Otherwise a piece with a bonus is said and the list goes on (kept when **Keep a piece with a bonus** is ticked); the summary at the end names each one.
+- Arnebia below your reserve is never spent. Each fee is read on the artisan's own page before anything is spent, the materials are checked in the bag before confirming, and only pieces crafted in this run are ever thrown away or stored.
+
+The bot walks the artisan's menus by their commands, not by their words. Recipes it hasn't read in the game yet come from a player's notes; at the artisan it finds them by their materials and remembers the game's own (in `profiles\_learned_craft_recipes.json`).
+
+**Check only** walks to the artisan, reads each line's fee and says how many pieces the bag makes, without crafting or buying anything.
+
 ### Equipment Enhancer
 
 Tools, Equipment Enhancer (Ctrl+Shift+E) enhances your equipment up to the level you choose (+12 at
@@ -791,7 +821,11 @@ This is not a daily chore, so you can run it whenever you have something to coll
 
 ### Construction scanner
 
-**Tools, Construction scanner** shows how far your gang's constructions are: the Magic Cannon and Supply Camp being built, and the Crystal Turret and Wall barricade of every highland. **Scan the constructions** visits each one without repairing or building anything. Open the window again afterwards to read the result, the least complete first.
+**Tools, Construction scanner** shows how far your gang's constructions are: the Magic Cannon and Supply Camp being built, and the Crystal Turret and Wall barricade of each of your gang's own highlands. **Scan the constructions** visits each one without repairing or building anything. Open the window again afterwards to read the result, the least complete first. The window shows everything. What you publish shows only what is under 100%.
+
+**Include highlands taken from other gangs**: tick this to also scan the highlands your gang took from other gangs. It is off by default. Daily chores still repairs only your gang's own highlands.
+
+**Publish when the scan finishes, without asking**: tick this to publish the report as soon as the scan is done. It uses the **Publish as** choice. It sends nothing if everything is at 100%, or if nothing changed since the last report.
 
 **Copy** puts the short report on the clipboard. A gang elder can also **Publish** it as a gang announcement, a broadcast (which plays a sound) or a system message. The bot always asks first. A new announcement replaces only the older reports published by the same character, never another elder's.
 
@@ -799,7 +833,7 @@ Tick **Put each highland on its own line** to publish a gang announcement as a l
 
 To do this automatically, open **Run, Schedules**, go to the **Tools** tab and add one of the three "scanning the constructions" tasks for your elder. At the set time the bot scans and publishes without asking. It publishes nothing when everything is at 100%, or when the report is the same as the last one this character sent that way.
 
-In a script, use `construction_scan`, `construction_scan publish=broadcast` to send the last report, or `construction_scan auto=broadcast` to scan and send it if there is something new. The kinds are `announcement`, `broadcast` and `system`.
+In a script, use `construction_scan`, `construction_scan publish=broadcast` to send the last report, or `construction_scan auto=broadcast` to scan and send it if there is something new. The kinds are `announcement`, `broadcast` and `system`. Add `taken=yes` to also scan highlands taken from other gangs, or `taken=no` to skip them. Without it, the checkbox in the window decides. Schedules follow the checkbox too.
 
 ### Daily chores
 
@@ -834,6 +868,33 @@ it again doesn't donate twice.
 - **Contribution Chests:** at Guard Captain Suke on Tuneful Wetland, top-level contribution (not
   gang contribution) for Contribution Chests, 5,000 each, two a day. Off until you tick it on the
   City tab; a chest counts once it is in the bag.
+
+"Also repair highlands taken from other gangs" (off by default, with the highlands ticked too)
+repairs the highlands your gang occupies from other gangs as well.
+
+**Turret firing.** A character can be the keeper (administrator) of a highland's Crystal Turret,
+which can fire once a game day. On the Turret firing tab, tick "Fire each turret once a game day",
+list the highlands where this character keeps the turret (80 for highland 80), and choose what to
+aim at:
+
+- **Our gang's area** (the main mansion, the mining area, the lake or the herbal garden; choose one
+  your gang has): the shot kills the first player the game marks as a foreign player who can be
+  bombarded. Never a player of your gang, one the game protects, or one on "Players never to
+  shoot". With nobody to shoot it doesn't fire, and tries again on the next chores run that day.
+- **Other gangs' highlands**: entries such as "Northwind, highland 7", with the gang's name exactly
+  as the turret's list shows it. A shot takes 5% off the part it hits: the turret, the wall, or the
+  higher of the two (the wall when they are equal). A target can be paired with one of your turrets;
+  each turret fires at its paired targets first, then the unpaired ones, then the random gangs, in
+  list order, and never at a target paired with another turret. "Don't fire at a highland at or
+  below this percent" leaves a target alone (not the random gangs). A highland no longer under the
+  gang named, or occupied by another gang, is skipped and the log says so, unless it was added with
+  "Fire at it even when another gang occupies it".
+
+The lists' menus (Applications key or Shift+F10) have Move up, Move down and Remove; Delete removes
+too. A turret visited for a repair fires during that visit; after construction, the bot goes to each
+turret that hasn't fired yet that day. A turret is marked done when the shot is made, or when the
+game says it already fired today or that this character isn't its keeper. Check only opens each
+turret's Fire menu and says what it would hit, without firing.
 
 Check only walks to each NPC and reads the menus without collecting, spending or entering. Tick
 "at the start of the first farming run" and the first farming run of each game day does the chores
@@ -1541,6 +1602,19 @@ reported as a GitHub issue, so everyone can see the fix.
 
 Help, Telegram updates channel opens the Telegram channel where every new version is announced
 (https://t.me/+-SHI1xTKJugwMzQ5). The Contact the developer window has a button for it too.
+
+Help, Prepare a report for the developers puts what is needed to look into a problem in one zip
+file: choose today, the last 3 days or the last 7 days, then where to save it (the Desktop to
+start with). It holds those days' logs and field logs, the start, close and update logs, the menus
+seen, the agent's own logs, your character profiles, plans, scripts and settings. Every e-mail
+address in it is replaced with `<email>`, and the agent's port files are never in it. Send that one
+file with your report (Help, Contact the developer).
+
+The field log (`logs\field-<day>.jsonl`) has a line for every skill cast (hits, critical hits,
+damage, the rage or combos before it), every monster skill that struck you or your pet (which
+monster, which skill, how far, the damage), and every walk that got stuck. Some monster skills hold
+a character still for about 3 seconds (Pester, Scare, Sigh of Death) and the game shows it nowhere:
+these lines tell such a stun from a wall.
 
 Help, Donate has buttons to donate with PayPal (https://paypal.me/RefinnejLTD) or Ko-fi
 (https://ko-fi.com/ernie96). Uncle Farmer stays free either way.

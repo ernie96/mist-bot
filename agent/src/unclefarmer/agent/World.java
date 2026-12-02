@@ -86,7 +86,10 @@ final class World {
         try {
             int op = m[0] & 0xFF;
             if (op == 6) {
+                Kicked.forget();
                 changeMap(m);
+            } else if (op == 1) {
+                Kicked.inbound(m);
             } else if (op == 32) {
                 appeared(m);
             } else if (op == 36 || op == 37) {

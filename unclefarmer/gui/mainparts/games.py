@@ -11,7 +11,7 @@ from ...engine import logout
 from ...engine.runner import Run
 from ...errors import carry_on
 from ...i18n import _
-from ...link import AgentError, AgentLink, agents, games, server_name
+from ...link import AgentError, AgentLink, agents, character_in, games, server_name
 from .. import agentfix
 from ..common import error, first_selected, select_row
 from .base import SNAP_FRESH, FrameParts, Game, duration_text, out_of, profile_of, saved_item
@@ -114,7 +114,9 @@ class GamesMixin(FrameParts):
         if self.destroyed:
             return
         old = self.selected_pid()
+        asked = self.clock.time()
         self.games = games()
+        self.games_read = asked
         advertised = {pid: (port, secret) for port, pid, secret in agents()}
         confirmed = {pid for pid, _name, _where in self.games}
         # A crashed game can leave its port record behind and Windows can later reuse its PID.
@@ -128,6 +130,9 @@ class GamesMixin(FrameParts):
         for pid, run in self.runs.items():
             if pid not in listed:
                 self.games.append((pid, run.profile or run.character, None))
+        # (after those rows: a running game that missed this reading keeps its reading)
+        if self.snap is not None and self._stale_reading(*self.snap):
+            self.snap = None            # the list is newer: the poll reads the game again
         self.filling = True
         self.game_list.DeleteAllItems()
         for i, game in enumerate(self.games):
@@ -146,6 +151,11 @@ class GamesMixin(FrameParts):
             self.pick_last_run()
         self.update_buttons()
         self.poll()
+
+    def game_character(self, pid: int) -> tuple[bool, str | None]:
+        """Who is in that game right now, from the game itself (link.character_in): what the
+        arnebia transfer and the character chain decide from, never the rows of the list."""
+        return character_in(pid)
 
     def game_changed(self) -> None:
         self.pick_last_run()
@@ -205,27 +215,54 @@ class GamesMixin(FrameParts):
         the game is hung, which a three-second read on the window's thread was not."""
         if self.destroyed or pid is None or self.snap_busy:
             return
-        if self.snap and self.snap[0] == pid and self.clock.time() - self.snap[2] <= 2.0:
+        answered = self.snap_answered
+        if answered is not None and answered[0] == pid and self.clock.time() - answered[1] <= 2.0:
             return              # like a fresh reading, a fresh failure: don't hammer the agent
+                                # (from the answer: a slow game's reading is older than 2 s on arrival)
         self.snap_busy = True
         game = pid
 
         def work() -> None:
             try:
+                begun = self.clock.time()
                 s = self._snapshot_for(game)
-                wx.CallAfter(self._got_snapshot, game, s)
+                wx.CallAfter(self._got_snapshot, game, s, begun)
             except Exception as e:        # a dead worker must not stop the status for good
                 carry_on(e, "reading the game status")
                 self.snap_busy = False
         threading.Thread(target=work, daemon=True).start()
 
-    def _got_snapshot(self, pid: int, s: dict[str, Any] | None) -> None:
+    def _got_snapshot(self, pid: int, s: dict[str, Any] | None, begun: float | None = None) -> None:
+        """begun: when the reading was asked for. It is kept as the reading's time (a reading asked
+        before a logout and answered after it is as old as its question), and a reading older than
+        the game list that names another character is dropped (_stale_reading)."""
         self.snap_busy = False
         if self.destroyed:
             return
-        self.snap = (pid, s, self.clock.time())
+        self.snap_answered = (pid, self.clock.time())
+        begun = self.clock.time() if begun is None else begun
+        if self._stale_reading(pid, s, begun):
+            return
+        self.snap = (pid, s, begun)
         if pid == self.selected_pid():
             self.poll()
+
+    def _stale_reading(self, pid: int, s: dict[str, Any] | None, begun: float) -> bool:
+        """A reading begun before the game list was read that names another character than the
+        list's row (or a game no longer listed). render writes a reading's character into the
+        selected row, and the poll reuses one up to 10 s old: right after Switch account, the
+        character that had left came back into the row, and the arnebia transfer and the
+        character chain, which read the row half a second after a logout, logged it out again
+        (at the login screen: "the setting menu didn't open")."""
+        if begun >= self.games_read:
+            return False
+        row = next((game for game in self.games if game[0] == pid), None)
+        if row is None:
+            return True
+        was, now = profile_of(s), row[1]
+        if was == now:
+            return False
+        return not (was and now and settings.same_character(was, now))
 
     def keep_names(self) -> None:
         """Every game's row follows its character, not only the selected one's (render): after
@@ -238,7 +275,8 @@ class GamesMixin(FrameParts):
             return
         if self.clock.time() - self.names_read < NAMES_EVERY:
             return
-        self.names_busy, self.names_read = True, self.clock.time()
+        asked = self.clock.time()
+        self.names_busy, self.names_read = True, asked
 
         def work() -> None:
             try:
@@ -246,12 +284,14 @@ class GamesMixin(FrameParts):
             except Exception as e:        # a failed reading leaves the rows as they were
                 carry_on(e, "reading every game's character")
                 found = []
-            wx.CallAfter(self._got_names, found)
+            wx.CallAfter(self._got_names, found, asked)
         threading.Thread(target=work, daemon=True).start()
 
-    def _got_names(self, found: list[tuple[int, str | None, str | None]]) -> None:
+    def _got_names(self, found: list[tuple[int, str | None, str | None]], asked: float | None = None) -> None:
+        """asked: when the reading began. One begun before the game list was last read is older than
+        the rows (a character logged out meanwhile would come back into its row): left out."""
         self.names_busy = False
-        if self.destroyed:
+        if self.destroyed or (asked is not None and asked < self.games_read):
             return
         now = {pid: (name, where) for pid, name, where in found}
         selected = self.selected_pid()

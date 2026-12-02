@@ -157,9 +157,10 @@ class TransferMixin(FrameParts):
             return
         if job.phase == "waiting":
             job.phase = ""
-        self.refresh_games()
-        game = next(((pid, name) for pid, name, _where in self.games if pid == job.pid), None)
-        if game is None:
+        self.refresh_games()             # the window's rows, for what it shows
+        listed = any(pid == job.pid for pid, _name, _where in self.games)
+        answered, who = self.game_character(job.pid) if listed else (False, None)
+        if not answered:
             job.missing += 1         # a slow answer right after a login or logout: read again first
             if job.missing >= MISSING_MOST:
                 self.cancel_transfer(_("The arnebia transfer stopped: its game isn't running any more."))
@@ -171,11 +172,11 @@ class TransferMixin(FrameParts):
             self.cancel_transfer(_("The arnebia transfer stopped: another bot is running in its game."))
             return
         job.side, job.since = side, self.clock.time()
-        if game[1] and not settings.is_profile_of(game[1], key):
+        if who and not settings.is_profile_of(who, key):
             job.phase = "logout"
-            self.say(_("Arnebia transfer: logging {old} out for {new}", old=settings.profile_display(game[1]),
+            self.say(_("Arnebia transfer: logging {old} out for {new}", old=settings.profile_display(who),
                        new=settings.profile_display(key)))
-            self.transfer_log_out(job, game[1])
+            self.transfer_log_out(job, who)
             return
         job.phase = "run"
         self.transfer_starting = True

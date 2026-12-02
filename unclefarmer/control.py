@@ -105,7 +105,7 @@ GAME = {"game": {"type": ["string", "integer"],
 CONFIRM = {"confirm": _b("Must be true. Ask the player first: this can't be undone or affects the game.")}
 TOOL_NAMES = ("gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "bounties", "construction_scan",
               "gather", "dungeon", "lose_xp", "restock", "sell_collection", "sell_shards", "clean_bag",
-              "store_items", "update_shard_prices", "survey", "manage_team", "buy_collection")
+              "store_items", "update_shard_prices", "survey", "manage_team", "buy_collection", "craft_equipment")
 PUBLISH_KINDS = ("announcement", "broadcast", "system")
 MARKET_ACTIONS = ("scan", "search", "seller", "buy")
 PERIODS = ("run", "today", "yesterday", "day", "week", "month", "all")
@@ -228,8 +228,10 @@ TOOLS: tuple[Tool, ...] = (
                      "(hunting bounties from the officers chosen), construction_scan (reads how far the gang's "
                      "constructions are; with publish it sends the report to the gang, as an elder), gather, "
                      "dungeon, lose_xp, restock, sell_collection, sell_shards, clean_bag, store_items, "
-                     "update_shard_prices, survey. check_only only looks and spends nothing (gem_maker, "
-                     "gem_breaker, potion_maker, enhance, chores, bounties, gather, dungeon, lose_xp). Spending, selling, breaking, "
+                     "update_shard_prices, survey, buy_collection (collection items at the market, gold coins). "
+                     "check_only only looks and spends nothing (gem_maker, gem_breaker, potion_maker, "
+                     "craft_equipment, enhance, chores, bounties, gather, dungeon, lose_xp, buy_collection). "
+                     "Spending, selling, breaking, firing, "
                      "throwing away and publishing are real: confirm must be true for those.",
          {**GAME, "tool": _s("Which job.", enum=list(TOOL_NAMES)), "check_only": _b("Only look, spend nothing."),
           "publish": _s("construction_scan only: send the last report as this kind (publish_mode=publish), or "

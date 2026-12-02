@@ -45,6 +45,9 @@ msgstr ""
 msgid "\"{keys}\": {part} isn't Ctrl, Alt or Shift."
 msgstr ""
 
+msgid "\"{typed}\" isn't a highland number."
+msgstr ""
+
 msgid "&About Uncle Farmer"
 msgstr ""
 
@@ -58,6 +61,9 @@ msgid "&Add"
 msgstr ""
 
 msgid "&Add a supply"
+msgstr ""
+
+msgid "&Add a turret"
 msgstr ""
 
 msgid "&Add an item"
@@ -106,6 +112,9 @@ msgid "&Bought today (the game's day, from 00:00 GMT):"
 msgstr ""
 
 msgid "&Browse"
+msgstr ""
+
+msgid "&Buy what is still missing at the market"
 msgstr ""
 
 msgid "&Call them by their name"
@@ -165,10 +174,6 @@ msgid "&Close windows the game opens by itself"
 msgstr ""
 
 msgid "&Commands for trusted players"
-msgstr ""
-
-msgid ""
-"&Construction builds a day (the game allows 2; free, each pays contribution and arnebia):"
 msgstr ""
 
 msgid "&Copy setup instructions for an AI assistant"
@@ -234,6 +239,10 @@ msgstr ""
 msgid "&Enabled"
 msgstr ""
 
+msgid ""
+"&End a line as soon as one of these grades comes (a normal recipe makes any grade):"
+msgstr ""
+
 msgid "&End:"
 msgstr ""
 
@@ -267,6 +276,12 @@ msgstr ""
 msgid "&Find:"
 msgstr ""
 
+msgid "&Fire at it even when another gang occupies it"
+msgstr ""
+
+msgid "&Fire each turret once a game day"
+msgstr ""
+
 msgid "&Fix the speed of voice messages the game plays by itself"
 msgstr ""
 
@@ -283,6 +298,10 @@ msgid "&Games:"
 msgstr ""
 
 msgid "&Gang name (another gang's):"
+msgstr ""
+
+msgid ""
+"&Gang's name, exactly as the turret's list of gangs shows it, capitals too:"
 msgstr ""
 
 msgid "&Gem Maker"
@@ -334,7 +353,13 @@ msgstr ""
 msgid "&Highest gem level to break:"
 msgstr ""
 
+msgid "&Highland number:"
+msgstr ""
+
 msgid "&History"
+msgstr ""
+
+msgid "&How many (0: as many as it can):"
 msgstr ""
 
 msgid "&How many:"
@@ -359,6 +384,9 @@ msgid "&Items for sale (Enter searches):"
 msgstr ""
 
 msgid "&Items to buy (the market's collections):"
+msgstr ""
+
+msgid "&Keep a piece with a bonus, whatever its grade"
 msgstr ""
 
 msgid "&Keep at least this many of each gem and level:"
@@ -444,6 +472,9 @@ msgstr ""
 msgid "&Market searcher and buyer"
 msgstr ""
 
+msgid "&Material:"
+msgstr ""
+
 msgid "&Messages"
 msgstr ""
 
@@ -517,6 +548,9 @@ msgstr ""
 msgid "&Pages at most (0 = all):"
 msgstr ""
 
+msgid "&Part to hit:"
+msgstr ""
+
 msgid "&Patrol points (x,y; x,y; ... up to 10):"
 msgstr ""
 
@@ -544,6 +578,9 @@ msgstr ""
 msgid "&Pick from monsters near me"
 msgstr ""
 
+msgid "&Piece:"
+msgstr ""
+
 msgid "&Place:"
 msgstr ""
 
@@ -556,6 +593,9 @@ msgstr ""
 msgid "&Practise for (minutes; 0: in, share, out; time inside uses drop time):"
 msgstr ""
 
+msgid "&Prepare a report for the developers"
+msgstr ""
+
 msgid "&Press the keys..."
 msgstr ""
 
@@ -566,6 +606,9 @@ msgid "&Protection runes (a failure keeps the level):"
 msgstr ""
 
 msgid "&Publish"
+msgstr ""
+
+msgid "&Quality of the recipe:"
 msgstr ""
 
 msgid "&Quick guide"
@@ -728,6 +771,9 @@ msgstr ""
 msgid "&Then:"
 msgstr ""
 
+msgid "&Throw away the pieces of these grades as they come:"
+msgstr ""
+
 msgid "&Throw away:"
 msgstr ""
 
@@ -744,6 +790,9 @@ msgid "&Time (hours:minutes):"
 msgstr ""
 
 msgid "&Time limit"
+msgstr ""
+
+msgid "&To craft, top to bottom:"
 msgstr ""
 
 msgid "&Tools"
@@ -957,6 +1006,10 @@ msgid ""
 msgstr ""
 
 msgid ""
+"A list's context menu moves the selected entry up or down, or removes it; Delete removes it too. A turret fires at the targets paired with it, then at the targets with no pair, then at the random gangs. A highland another gang occupies is left alone, unless its entry says to fire even when occupied (the context menu turns that on or off)."
+msgstr ""
+
+msgid ""
 "A name can belong to another player on another server: the names you add get the selected character's server (Kim@S1). A name or id without a server is trusted on every server."
 msgstr ""
 
@@ -966,7 +1019,13 @@ msgstr ""
 msgid "A no-go circle of {r} tiles around {x}, {y} added."
 msgstr ""
 
+msgid "A piece to add"
+msgstr ""
+
 msgid "A plan named {name} already exists. Replace it?"
+msgstr ""
+
+msgid "A report is already being prepared. Its message comes when it is saved."
 msgstr ""
 
 msgid ""
@@ -992,7 +1051,16 @@ msgstr ""
 msgid "A team dungeon: the game lets in groups of 2 to 3 players."
 msgstr ""
 
+msgid "A&dd a target"
+msgstr ""
+
+msgid "A&dd to the list"
+msgstr ""
+
 msgid "A&dd..."
+msgstr ""
+
+msgid "A&im at:"
 msgstr ""
 
 msgid "About the skill:"
@@ -1050,6 +1118,12 @@ msgstr ""
 msgid "Add a gang to gather in, or untick gathering in gangs' areas."
 msgstr ""
 
+msgid "Add a highland"
+msgstr ""
+
+msgid "Add a highland to fire at, or aim at our gang's area."
+msgstr ""
+
 msgid "Add a leftover matching shard for +20% (level 2 and up)"
 msgstr ""
 
@@ -1057,10 +1131,25 @@ msgid ""
 "Add a patrol point first (Add where I stand), or choose another movement."
 msgstr ""
 
+msgid "Add a pla&yer"
+msgstr ""
+
 msgid "Add a place"
 msgstr ""
 
+msgid "Add a random gang's &highland"
+msgstr ""
+
 msgid "Add a supply"
+msgstr ""
+
+msgid "Add a turret"
+msgstr ""
+
+msgid "Add a turret first."
+msgstr ""
+
+msgid "Add a turret this character keeps, or untick firing."
 msgstr ""
 
 msgid "Add an item"
@@ -1070,6 +1159,9 @@ msgid "Add at least one character to the chain."
 msgstr ""
 
 msgid "Add at least one farming spot."
+msgstr ""
+
+msgid "Add at least one piece to the list."
 msgstr ""
 
 msgid "Add new filter"
@@ -1149,6 +1241,9 @@ msgid ""
 "Also let them send &raw commands to the game agent (keys, typing, anything)"
 msgstr ""
 
+msgid "Also repair highlands taken from other &gangs"
+msgstr ""
+
 msgid "Also: {names}"
 msgstr ""
 
@@ -1205,6 +1300,9 @@ msgid "Apply a keyboard profile while out of combat with game menus closed."
 msgstr ""
 
 msgid "Apply keyboard profile {name}"
+msgstr ""
+
+msgid "Ar&ea:"
 msgstr ""
 
 msgid ""
@@ -1479,6 +1577,9 @@ msgstr ""
 msgid "Change target mode"
 msgstr ""
 
+msgid "Change the &number"
+msgstr ""
+
 msgid "Change them in File, Keyboard shortcuts, or in {file}."
 msgstr ""
 
@@ -1652,6 +1753,9 @@ msgstr ""
 msgid "City squares"
 msgstr ""
 
+msgid "Cl&ass:"
+msgstr ""
+
 msgid "Cl&ear"
 msgstr ""
 
@@ -1739,6 +1843,10 @@ msgstr ""
 msgid "Connecting..."
 msgstr ""
 
+msgid ""
+"Construction &builds a day (the game allows 2; free, each pays contribution and arnebia):"
+msgstr ""
+
 msgid "Construction &scanner"
 msgstr ""
 
@@ -1811,6 +1919,9 @@ msgid ""
 msgstr ""
 
 msgid "Couldn't apply the settings: {err}"
+msgstr ""
+
+msgid "Couldn't be read: {names}"
 msgstr ""
 
 msgid "Couldn't bring {name} to the front."
@@ -1905,6 +2016,12 @@ msgid "Couldn't."
 msgstr ""
 
 msgid "Cra&ftsman:"
+msgstr ""
+
+msgid "Craft e&quipment"
+msgstr ""
+
+msgid "Craft equipment"
 msgstr ""
 
 msgid "Craftsman and selling"
@@ -2011,6 +2128,9 @@ msgstr ""
 msgid "Don't donate"
 msgstr ""
 
+msgid "Don't fire at a highland at or be&low this percent:"
+msgstr ""
+
 msgid "Don't fuse"
 msgstr ""
 
@@ -2087,6 +2207,9 @@ msgstr ""
 msgid "Each from its own recipe"
 msgstr ""
 
+msgid "Each piece"
+msgstr ""
+
 msgid "Each piece, &on average:"
 msgstr ""
 
@@ -2112,6 +2235,9 @@ msgid "Edit schedule"
 msgstr ""
 
 msgid "Elite"
+msgstr ""
+
+msgid "Empty the l&ist"
 msgstr ""
 
 msgid "Enable Team Monster Hunting"
@@ -2203,6 +2329,12 @@ msgid "Equipment"
 msgstr ""
 
 msgid "Equipment Enhancer"
+msgstr ""
+
+msgid "Equipment Maker"
+msgstr ""
+
+msgid "Equipment Maker and spending"
 msgstr ""
 
 msgid "Equipment picked up while farming: throw away these rarities"
@@ -2348,6 +2480,15 @@ msgid "Filter settings"
 msgstr ""
 
 msgid "Filter text or &pattern:"
+msgstr ""
+
+msgid "Fire even when &occupied (on or off)"
+msgstr ""
+
+msgid "Firing at other gangs' highlands"
+msgstr ""
+
+msgid "Firing at our gang's area (a shot kills the player it hits)"
 msgstr ""
 
 msgid "First &wait away from the map (seconds):"
@@ -2617,6 +2758,10 @@ msgstr ""
 msgid "Hand it to (names or ids; the &first one in the team gets it):"
 msgstr ""
 
+msgid ""
+"Harvest every fresh corpse in sight, not &just our kills (ours first, up to 8 others after each kill)"
+msgstr ""
+
 msgid "Heal a teammate when their HP is below (%):"
 msgstr ""
 
@@ -2661,6 +2806,9 @@ msgstr ""
 msgid "Help with the team's fi&ghts (off: only what attacks me)"
 msgstr ""
 
+msgid "Herbal garden"
+msgstr ""
+
 msgid "Here, next to you."
 msgstr ""
 
@@ -2677,7 +2825,25 @@ msgstr ""
 msgid "Highest l&evel to make:"
 msgstr ""
 
+msgid "Highland {n}"
+msgstr ""
+
+msgid "Highland {n} - paired with: {targets}"
+msgstr ""
+
+msgid "Highlands where this character is the &turret administrator:"
+msgstr ""
+
 msgid "History of {what} for {who}"
+msgstr ""
+
+msgid "Hit the highest"
+msgstr ""
+
+msgid "Hit the turret"
+msgstr ""
+
+msgid "Hit the wall"
 msgstr ""
 
 msgid "Ho&w the game works"
@@ -2842,6 +3008,9 @@ msgstr ""
 msgid "In the bag: {n} {gem}."
 msgstr ""
 
+msgid "Include highlands taken from other &gangs"
+msgstr ""
+
 msgid "Include maps &without monsters"
 msgstr ""
 
@@ -2992,6 +3161,9 @@ msgstr ""
 msgid "Kind: {what}"
 msgstr ""
 
+msgid "Lake"
+msgstr ""
+
 msgid "Language"
 msgstr ""
 
@@ -3063,6 +3235,9 @@ msgid ""
 "Let other programs press &keys in the game (NVDA Remote, a controller mapper)"
 msgstr ""
 
+msgid "Level {level} {cls}, {piece}, {quality}: {count}"
+msgstr ""
+
 msgid "Levels gained: {n}, now level {level}"
 msgstr ""
 
@@ -3073,6 +3248,9 @@ msgid "Limit the &price at the market"
 msgstr ""
 
 msgid "Limits"
+msgstr ""
+
+msgid "List"
 msgstr ""
 
 msgid "Listed"
@@ -3167,6 +3345,9 @@ msgstr ""
 msgid "Made or received:"
 msgstr ""
 
+msgid "Main mansion"
+msgstr ""
+
 msgid "Make a gem"
 msgstr ""
 
@@ -3243,6 +3424,9 @@ msgstr ""
 msgid "Materials"
 msgstr ""
 
+msgid "Materials for &one, and what your bag had at the last scan:"
+msgstr ""
+
 msgid "Medals"
 msgstr ""
 
@@ -3274,6 +3458,9 @@ msgstr ""
 msgid "Mining"
 msgstr ""
 
+msgid "Mining area"
+msgstr ""
+
 msgid "Minutes of drop time on this spot:"
 msgstr ""
 
@@ -3290,6 +3477,9 @@ msgid "Minutes:"
 msgstr ""
 
 msgid "Missing Bloods and Pelts"
+msgstr ""
+
+msgid "Missing materials"
 msgstr ""
 
 msgid "Mist World"
@@ -3348,6 +3538,15 @@ msgid ""
 "Morality is {n} (a black name): a death can cost worn gear, so the XP loser won't run"
 msgstr ""
 
+msgid "Most gold c&oins on materials in one run (0: no limit):"
+msgstr ""
+
+msgid "Most gold coins a &piece (0: any price):"
+msgstr ""
+
+msgid "Most gold coins a piece at the market"
+msgstr ""
+
 msgid ""
 "Most gold coins a piece at the market (0: the cheapest first, any price)"
 msgstr ""
@@ -3389,6 +3588,9 @@ msgid "Move to thro&w away"
 msgstr ""
 
 msgid "Move to throw a&way"
+msgstr ""
+
+msgid "Move u&p"
 msgstr ""
 
 msgid ""
@@ -3436,6 +3638,9 @@ msgid "Never"
 msgstr ""
 
 msgid "Never attack these monsters while following (names, by co&mmas):"
+msgstr ""
+
+msgid "Never shoot"
 msgstr ""
 
 msgid "Never spend arnebia belo&w:"
@@ -3597,6 +3802,9 @@ msgstr ""
 msgid "No tone"
 msgstr ""
 
+msgid "No turret"
+msgstr ""
+
 msgid "No way found from {map} - travel part of the way yourself first."
 msgstr ""
 
@@ -3624,6 +3832,9 @@ msgstr ""
 msgid "Normal"
 msgstr ""
 
+msgid "Normal (any grade, crude to legendary)"
+msgstr ""
+
 msgid "North edge (y):"
 msgstr ""
 
@@ -3637,6 +3848,9 @@ msgid "Not logged in (process {pid})"
 msgstr ""
 
 msgid "Not logged in."
+msgstr ""
+
+msgid "Not read in the game yet: the bot reads the real recipe at the artisan."
 msgstr ""
 
 msgid "Not read yet"
@@ -3804,6 +4018,9 @@ msgstr ""
 msgid "Other"
 msgstr ""
 
+msgid "Other gangs' highlands"
+msgstr ""
+
 msgid "Other items"
 msgstr ""
 
@@ -3814,6 +4031,9 @@ msgid "Other programs"
 msgstr ""
 
 msgid "Our blue potions"
+msgstr ""
+
+msgid "Our gang's area"
 msgstr ""
 
 msgid "Our own gang"
@@ -3863,6 +4083,12 @@ msgid "Page"
 msgstr ""
 
 msgid "Page {page}, {key}"
+msgstr ""
+
+msgid "Pair with a t&urret"
+msgstr ""
+
+msgid "Pair with a turret"
 msgstr ""
 
 msgid "Patrol loops: {loops}"
@@ -3988,6 +4214,9 @@ msgstr ""
 msgid "Players near:"
 msgstr ""
 
+msgid "Players never to &shoot (allies):"
+msgstr ""
+
 msgid "Point {n} added at {x}, {y}. Movement is now My own points."
 msgstr ""
 
@@ -3999,6 +4228,12 @@ msgid "Potion Maker"
 msgstr ""
 
 msgid "Potions"
+msgstr ""
+
+msgid "Prepare a report"
+msgstr ""
+
+msgid "Preparing the report..."
 msgstr ""
 
 msgid "Press a skill again and &again until the game casts it"
@@ -4024,6 +4259,9 @@ msgid "Previous item"
 msgstr ""
 
 msgid "Previous panel"
+msgstr ""
+
+msgid "Prices &kept:"
 msgstr ""
 
 msgid "Private channel"
@@ -4057,6 +4295,9 @@ msgstr ""
 msgid "Publish &as:"
 msgstr ""
 
+msgid "Publish when the scan &finishes, without asking"
+msgstr ""
+
 msgid "Purchase"
 msgstr ""
 
@@ -4086,6 +4327,9 @@ msgstr ""
 msgid "Put the pet &away when the run ends"
 msgstr ""
 
+msgid "Put the pieces kept into the town st&orehouse"
+msgstr ""
+
 msgid ""
 "Put the potions made into the town st&orehouse, then make more, a bagful at a time (your numbers then count the storehouse too)"
 msgstr ""
@@ -4110,6 +4354,9 @@ msgid "Quick phrase for {key} (blank leaves it unchanged)"
 msgstr ""
 
 msgid "Quick phrases"
+msgstr ""
+
+msgid "Ra&ndom gangs, when every target is at the limit (no limit):"
 msgstr ""
 
 msgid "Radius of a new c&ircle:"
@@ -4182,6 +4429,9 @@ msgstr ""
 msgid "Remem&ber this item"
 msgstr ""
 
+msgid "Remo&ve"
+msgstr ""
+
 msgid "Remove"
 msgstr ""
 
@@ -4224,6 +4474,11 @@ msgid "Reply lines"
 msgstr ""
 
 msgid "Replying to {name}: {message}"
+msgstr ""
+
+msgid ""
+"Report saved: {path}\n"
+"{count} files. E-mail addresses in it are hidden. Send this one file to the developers."
 msgstr ""
 
 msgid "Reset the &fighting settings to their defaults"
@@ -4324,6 +4579,9 @@ msgstr ""
 msgid "S&can now"
 msgstr ""
 
+msgid "S&et that price"
+msgstr ""
+
 msgid "S&hared with:"
 msgstr ""
 
@@ -4382,6 +4640,9 @@ msgid "Save changes to the script?"
 msgstr ""
 
 msgid "Save the keyboard profile before applying it."
+msgstr ""
+
+msgid "Save the report"
 msgstr ""
 
 msgid "Save the results"
@@ -4897,6 +5158,10 @@ msgstr ""
 msgid "Stop so I can take over"
 msgstr ""
 
+msgid ""
+"Stop the &whole run when a piece with a bonus comes (else it is said and the list goes on)"
+msgstr ""
+
 msgid "Stop the bot first."
 msgstr ""
 
@@ -4988,7 +5253,13 @@ msgstr ""
 msgid "System message"
 msgstr ""
 
+msgid "Take every piece off the list?"
+msgstr ""
+
 msgid "Take their commands while the game &window is in front"
+msgstr ""
+
+msgid "Take them out of the town &storehouse"
 msgstr ""
 
 msgid "Taken out of the storehouse:"
@@ -4998,6 +5269,9 @@ msgid "Talents"
 msgstr ""
 
 msgid "Talents to &farm with:"
+msgstr ""
+
+msgid "Tar&gets, tried in order:"
 msgstr ""
 
 msgid "Target east"
@@ -5415,6 +5689,12 @@ msgstr ""
 msgid "The interrupted runs won't carry on."
 msgstr ""
 
+msgid "The last 3 days"
+msgstr ""
+
+msgid "The last 7 days"
+msgstr ""
+
 msgid ""
 "The last scan found no gathering skill. Learn Fishing, Mining or Collect Herbs (one of them) from the gang's Guru Elder or Master Pepper, then scan again."
 msgstr ""
@@ -5447,6 +5727,9 @@ msgstr ""
 msgid "The nearest map where no monsters spawn."
 msgstr ""
 
+msgid "The number of a highland whose turret this character keeps:"
+msgstr ""
+
 msgid "The p&iece to enhance:"
 msgstr ""
 
@@ -5470,6 +5753,12 @@ msgid "The plan as a script"
 msgstr ""
 
 msgid "The plan was saved, but the old file couldn't be removed: {err}"
+msgstr ""
+
+msgid "The player's name, as the game writes it:"
+msgstr ""
+
+msgid "The report couldn't be saved to {path}: {error}"
 msgstr ""
 
 msgid "The room"
@@ -5806,6 +6095,12 @@ msgstr ""
 msgid "Turned &on"
 msgstr ""
 
+msgid "Turret firing"
+msgstr ""
+
+msgid "Turret {n}"
+msgstr ""
+
 msgid "Type a message first."
 msgstr ""
 
@@ -5817,6 +6112,9 @@ msgid "Type one or more seller IDs."
 msgstr ""
 
 msgid "Type the gang's name, or choose another place."
+msgstr ""
+
+msgid "Type the gang's name."
 msgstr ""
 
 msgid "Type the name of the gang whose craftsmen to use."
@@ -6099,6 +6397,9 @@ msgstr ""
 msgid "What to break"
 msgstr ""
 
+msgid "What to fire at"
+msgstr ""
+
 msgid ""
 "What's in the bag should be enough (a combine works half the time, so maybe not)."
 msgstr ""
@@ -6167,7 +6468,13 @@ msgstr ""
 msgid "Which crystal level an item takes:"
 msgstr ""
 
+msgid "Which days should the report hold?"
+msgstr ""
+
 msgid "Which plan? Send: start <plan name>"
+msgstr ""
+
+msgid "Which turret fires at {entry}? (only that one does)"
 msgstr ""
 
 msgid "While a bot runs"
@@ -6279,6 +6586,12 @@ msgstr ""
 
 msgid ""
 "Your system language is supported. Would you like to use {language} in Uncle Farmer?"
+msgstr ""
+
+msgid "Your turrets"
+msgstr ""
+
+msgid "Zip files"
 msgstr ""
 
 msgid "a chat line"
@@ -6449,6 +6762,9 @@ msgstr ""
 msgid "arrived on {map} at {x},{y} - planning the way on from here"
 msgstr ""
 
+msgid "as many as it can"
+msgstr ""
+
 msgid "as much as is worth it (the bot decides the goal and the deaths)"
 msgstr ""
 
@@ -6550,6 +6866,9 @@ msgid "before farming"
 msgstr ""
 
 msgid "belts"
+msgstr ""
+
+msgid "blacksmith"
 msgstr ""
 
 msgid "blocks are nested too deeply (over {max})"
@@ -6841,6 +7160,10 @@ msgid ""
 msgstr ""
 
 msgid ""
+"construction scanner: scanned; this character can't publish (it takes a gang elder's rights), so nothing was sent"
+msgstr ""
+
+msgid ""
 "construction scanner: the game's agent is too old for line breaks, so this goes out as one line; restart Mist World so it loads the new one"
 msgstr ""
 
@@ -6875,7 +7198,13 @@ msgstr ""
 msgid "couldn't change these medals: {names}"
 msgstr ""
 
+msgid "couldn't choose {piece} on the {who}'s list"
+msgstr ""
+
 msgid "couldn't confirm the repair with a {tool} - not marked repaired"
+msgstr ""
+
+msgid "couldn't confirm {piece}"
 msgstr ""
 
 msgid "couldn't finish at the game's end: {err}"
@@ -6977,6 +7306,10 @@ msgid "couldn't put {item} in the storehouse: {why}"
 msgstr ""
 
 msgid "couldn't put {pet} away; keeping it out"
+msgstr ""
+
+msgid ""
+"couldn't reach the gang's Equipment Maker; going to the nearest city's blacksmith"
 msgstr ""
 
 msgid ""
@@ -7082,6 +7415,19 @@ msgid "couldn't walk to the cable car's door ({why}) - waiting to be put out"
 msgstr ""
 
 msgid "couldn't {what} the experience card: {why} - trying again in a minute"
+msgstr ""
+
+msgid ""
+"craft equipment done: {n} pieces made ({grades}), {fees} arnebia in fees, {gold} gold coins on materials, {thrown} thrown away, {stored} into the storehouse"
+msgstr ""
+
+msgid "crafted {piece}: {grade} ({fee} arnebia)"
+msgstr ""
+
+msgid "crafting equipment"
+msgstr ""
+
+msgid "crafting {piece} ({quality}), {count}"
 msgstr ""
 
 msgid "critical"
@@ -7192,6 +7538,9 @@ msgstr ""
 msgid "entrance unknown"
 msgstr ""
 
+msgid "equipment pieces"
+msgstr ""
+
 msgid "error"
 msgstr ""
 
@@ -7199,6 +7548,9 @@ msgid "every day at {time}"
 msgstr ""
 
 msgid "every farm of the script is already done - stopping"
+msgstr ""
+
+msgid "every turret has fired today"
 msgstr ""
 
 msgid "everything"
@@ -7242,6 +7594,9 @@ msgid "farming {map}"
 msgstr ""
 
 msgid "farming {map} meanwhile, near where we came in"
+msgstr ""
+
+msgid "farming {map} meanwhile, up to {n} steps from where we came in"
 msgstr ""
 
 msgid "fed {beast}"
@@ -7512,6 +7867,16 @@ msgstr ""
 msgid "here, with Resurrection Crystals"
 msgstr ""
 
+msgid ""
+"highland {n} is occupied by the {occupier} gang: its owner has changed - skipped"
+msgstr ""
+
+msgid "highland {n} is one our gang holds - never fired at"
+msgstr ""
+
+msgid "highland {n} isn't {gang}'s any more: its owner has changed - skipped"
+msgstr ""
+
 msgid "hit {n} times on the way - giving up this walk"
 msgstr ""
 
@@ -7577,6 +7942,9 @@ msgstr ""
 msgid "it didn't start"
 msgstr ""
 
+msgid "it never ended ({step})"
+msgstr ""
+
 msgid ""
 "it's {time} - the day's farming is over (the drop time resets at {reset})"
 msgstr ""
@@ -7604,6 +7972,9 @@ msgstr ""
 
 msgid ""
 "keep_level takes the experience the next level must still need, 0 to {most}: {what}"
+msgstr ""
+
+msgid "kept for its bonus: {piece}"
 msgstr ""
 
 msgid "kept in the bag, as their rules say: {list}"
@@ -7990,6 +8361,9 @@ msgstr ""
 msgid "no free rebirth left today"
 msgstr ""
 
+msgid "no gang named {gang} in the turret's list - {entry} skipped"
+msgstr ""
+
 msgid ""
 "no guard found here, at the spots where guards were seen, or in the nearest town"
 msgstr ""
@@ -8023,6 +8397,9 @@ msgid "no map without monsters near {map}"
 msgstr ""
 
 msgid "no market list yet - press Refresh the market list"
+msgstr ""
+
+msgid "no materials left for {piece}: {needs} each"
 msgstr ""
 
 msgid "no menu entry like \"{want}\""
@@ -8107,6 +8484,9 @@ msgid "no such chore: {names} (there are: {all})"
 msgstr ""
 
 msgid "no such dungeon: {name} (there are: {all})"
+msgstr ""
+
+msgid "no such recipe in the list: {piece}"
 msgstr ""
 
 msgid ""
@@ -8230,6 +8610,9 @@ msgid ""
 "not enough shards or spare arnebia for a Level {lv} {kind} Enhance Crystal ({need} shards, fee {fee})"
 msgstr ""
 
+msgid "not enough spare arnebia for {piece}: {fee} each, {keep} kept back"
+msgstr ""
+
 msgid "not enough spare arnebia to break {item} (fee {fee} each)"
 msgstr ""
 
@@ -8266,6 +8649,9 @@ msgid "not farming {map}: {cond} is already true"
 msgstr ""
 
 msgid "not fed: {why}"
+msgstr ""
+
+msgid "not in sight"
 msgstr ""
 
 msgid "not in the bag: {list}"
@@ -8366,6 +8752,9 @@ msgstr ""
 
 msgid ""
 "nothing to manage: tick taking requests or removing offline members on the Team tab"
+msgstr ""
+
+msgid "nothing was crafted (check only)"
 msgstr ""
 
 msgid "now (waiting to start)"
@@ -8835,6 +9224,9 @@ msgstr ""
 msgid "short of supplies for the dungeon: {what}"
 msgstr ""
 
+msgid "short of {what}"
+msgstr ""
+
 msgid "shortcuts.txt couldn't be read ({err}): the default shortcuts are used."
 msgstr ""
 
@@ -8949,6 +9341,9 @@ msgstr ""
 msgid "still short of: {what}"
 msgstr ""
 
+msgid "still waiting for the game: {why}"
+msgstr ""
+
 msgid "stocked {n} of the {want} {shard} in the storehouse"
 msgstr ""
 
@@ -8993,6 +9388,9 @@ msgid "stopped: {spent} gold coins spent"
 msgstr ""
 
 msgid "stopped: {why}"
+msgstr ""
+
+msgid "stopping as asked: {piece} came with a bonus"
 msgstr ""
 
 msgid "stops healing"
@@ -9126,10 +9524,20 @@ msgstr ""
 msgid "the Blacksmith didn't list the piece to break down"
 msgstr ""
 
+msgid "the Blacksmith didn't list the piece to break down - asking once more"
+msgstr ""
+
 msgid "the Blacksmith says there is nothing to break down - the piece is kept"
 msgstr ""
 
 msgid "the Blacksmith's menu didn't open"
+msgstr ""
+
+msgid "the Fire menu has no \"Aim at other highlands\""
+msgstr ""
+
+msgid ""
+"the Fire menu has no \"Aim at the {area}\": our gang may not have that area"
 msgstr ""
 
 msgid ""
@@ -9155,6 +9563,9 @@ msgid "the Forger's page for {item} didn't come up"
 msgstr ""
 
 msgid "the Gang Entrance didn't let us in"
+msgstr ""
+
+msgid "the Gang Entrance didn't let us in - asking once more"
 msgstr ""
 
 msgid ""
@@ -9220,6 +9631,9 @@ msgid "the Head of the inner hall offers no donation"
 msgstr ""
 
 msgid "the Highland Entrance offers no Occupied Highlands"
+msgstr ""
+
+msgid "the PC's clock is wrong: set it, then start again"
 msgstr ""
 
 msgid "the PK mode can't be changed on {map} - looking for guards elsewhere"
@@ -9329,6 +9743,9 @@ msgstr ""
 msgid "the Soul Storehouse's menu didn't open"
 msgstr ""
 
+msgid "the account is banned or may not log in"
+msgstr ""
+
 msgid "the agent can't read menus by layout (agent {n} or newer needed)"
 msgstr ""
 
@@ -9385,6 +9802,9 @@ msgstr ""
 msgid "the bag is too heavy to break any more: make room and start again"
 msgstr ""
 
+msgid "the bag is too heavy to craft more"
+msgstr ""
+
 msgid "the bag is too heavy, and the buyers took nothing"
 msgstr ""
 
@@ -9427,6 +9847,9 @@ msgstr ""
 msgid "the cable car has arrived - out through its door"
 msgstr ""
 
+msgid "the character"
+msgstr ""
+
 msgid "the character didn't leave the game"
 msgstr ""
 
@@ -9457,6 +9880,9 @@ msgstr ""
 msgid "the chest was opened by someone else - back to farming"
 msgstr ""
 
+msgid "the choice of turret or wall didn't open for {entry}"
+msgstr ""
+
 msgid ""
 "the construction report was typed, but the game didn't confirm it - check before sending it again"
 msgstr ""
@@ -9480,6 +9906,10 @@ msgstr ""
 msgid "the drop time is nearly used up ({m} min left) - not starting to farm"
 msgstr ""
 
+msgid ""
+"the fee or the materials went but no new piece showed - stopping; look in the bag"
+msgstr ""
+
 msgid "the fees come to {total} arnebia; {spare} is spare"
 msgstr ""
 
@@ -9494,6 +9924,9 @@ msgstr ""
 msgid "the game asked another price ({words})"
 msgstr ""
 
+msgid "the game asks other materials for {piece} than the bot's list: {needs}"
+msgstr ""
+
 msgid ""
 "the game brought us back on {map} at {x},{y}, not at {village} - dying at the nearest guard instead"
 msgstr ""
@@ -9505,6 +9938,9 @@ msgid "the game didn't accept the direct discard request: {why}"
 msgstr ""
 
 msgid "the game didn't ask to confirm"
+msgstr ""
+
+msgid "the game didn't ask to confirm the shot"
 msgstr ""
 
 msgid "the game didn't ask to confirm the talent reset - nothing changed"
@@ -9557,6 +9993,9 @@ msgstr ""
 msgid "the game didn't take the team name {name}"
 msgstr ""
 
+msgid "the game didn't take {name} to throw away: {why}"
+msgstr ""
+
 msgid "the game didn't throw {item} away - see logs\\dialogs.log"
 msgstr ""
 
@@ -9569,6 +10008,9 @@ msgstr ""
 
 msgid ""
 "the game is running an older Uncle Farmer agent - restart Mist World so it loads the new one"
+msgstr ""
+
+msgid "the game is too old: update Mist World"
 msgstr ""
 
 msgid "the game isn't running with the agent"
@@ -9598,6 +10040,10 @@ msgid "the game said: not enough talent points - nothing changed"
 msgstr ""
 
 msgid "the game said: {lines}"
+msgstr ""
+
+msgid ""
+"the game says the materials are short though the bag has them: that line stops"
 msgstr ""
 
 msgid "the game says the payer's level is too low for {item}"
@@ -9736,11 +10182,17 @@ msgstr ""
 msgid "the last trip for {item} got none, and nothing has changed since"
 msgstr ""
 
+msgid "the level {level} list didn't come up"
+msgstr ""
+
 msgid "the limit of {most} deaths will stop the run before that"
 msgstr ""
 
 msgid ""
 "the list Uncle Farmer came with (from {made}) - press Refresh for today's"
+msgstr ""
+
+msgid "the list of players at the {area} didn't show"
 msgstr ""
 
 msgid "the login took too long"
@@ -9781,6 +10233,9 @@ msgstr ""
 msgid "the marketplace didn't open its menu"
 msgstr ""
 
+msgid "the marketplace didn't open its menu - asking once more"
+msgstr ""
+
 msgid "the medals can't be read - they stay as they are"
 msgstr ""
 
@@ -9810,6 +10265,9 @@ msgid "the merchant sells no more for now - the payer goes on in {n} minutes"
 msgstr ""
 
 msgid "the merchant's list didn't open"
+msgstr ""
+
+msgid "the merchant's list didn't open - asking once more"
 msgstr ""
 
 msgid "the merchant's menu didn't open"
@@ -9843,10 +10301,16 @@ msgid ""
 "the next lot costs {price} gold coins a unit, more than the most you set ({most})"
 msgstr ""
 
+msgid "the next page of {gang}'s highlands didn't show"
+msgstr ""
+
 msgid "the open menu is {what}"
 msgstr ""
 
 msgid "the open menu isn't the Shard Market's list"
+msgstr ""
+
+msgid "the page to confirm {piece} didn't come up"
 msgstr ""
 
 msgid "the payer can't pay for another piece"
@@ -9900,7 +10364,16 @@ msgstr ""
 msgid "the run's place is kept: it can carry on from there"
 msgstr ""
 
+msgid "the saved account was refused: log in to it by hand once"
+msgstr ""
+
 msgid "the script is too long (over {max} characters)"
+msgstr ""
+
+msgid "the server ended the connection: {why}"
+msgstr ""
+
+msgid "the server refuses this PC"
 msgstr ""
 
 msgid "the setting menu didn't open"
@@ -9930,6 +10403,12 @@ msgid ""
 msgstr ""
 
 msgid "the storehouse"
+msgstr ""
+
+msgid "the storehouse didn't list the piece to put in - kept in the bag"
+msgstr ""
+
+msgid "the storehouse didn't offer to take equipment"
 msgstr ""
 
 msgid "the storehouse has no {item}"
@@ -9962,6 +10441,9 @@ msgstr ""
 
 msgid ""
 "the storehouse took {put} of the {n} {gem}: storing gems is off for the rest of this job"
+msgstr ""
+
+msgid "the storehouse's equipment storage is full: the pieces stay in the bag"
 msgstr ""
 
 msgid "the storehouse, then the Shard Market"
@@ -9999,6 +10481,13 @@ msgstr ""
 msgid "the top level - nothing to lose"
 msgstr ""
 
+msgid "the turret's list of gangs didn't show"
+msgstr ""
+
+msgid ""
+"the turret's menu didn't show what was expected and the game said nothing"
+msgstr ""
+
 msgid "the usual medals"
 msgstr ""
 
@@ -10030,6 +10519,12 @@ msgstr ""
 msgid "the whole market"
 msgstr ""
 
+msgid "the {cls} list didn't come up"
+msgstr ""
+
+msgid "the {cls} recipes didn't come up"
+msgstr ""
+
 msgid "the {item} on key {key} are used up"
 msgstr ""
 
@@ -10044,6 +10539,9 @@ msgstr ""
 
 msgid ""
 "the {npc} didn't take me for free - check that your VIP is still active. Paying the fares for the rest of this run"
+msgstr ""
+
+msgid "the {npc} has no Fire entry"
 msgstr ""
 
 msgid "the {npc} offers no way in ({about})"
@@ -10082,6 +10580,12 @@ msgstr ""
 
 msgid ""
 "the {tool} only repairs gear up to level {limit}, and this character is level {level}"
+msgstr ""
+
+msgid "the {who} didn't offer to craft equipment"
+msgstr ""
+
+msgid "the {who} doesn't list {piece} ({quality}) for {cls} at level {level}"
 msgstr ""
 
 msgid "there are no team applications waiting"
@@ -10152,6 +10656,9 @@ msgstr ""
 msgid "throwing away {n} {item} (the bag manager says so)"
 msgstr ""
 
+msgid "tidying up after crafting failed: {why}"
+msgstr ""
+
 msgid "to {name}"
 msgstr ""
 
@@ -10197,6 +10704,40 @@ msgid "trying the {npc} once more"
 msgstr ""
 
 msgid "trying the {tool} instead"
+msgstr ""
+
+msgid "turret firing"
+msgstr ""
+
+msgid "turret {n}: already fired today"
+msgstr ""
+
+msgid "turret {n}: fired at {what}"
+msgstr ""
+
+msgid "turret {n}: highland {n} isn't in our gang's list"
+msgstr ""
+
+msgid "turret {n}: no highland in the lists can be hit today"
+msgstr ""
+
+msgid "turret {n}: nobody at the {area} can be shot now"
+msgstr ""
+
+msgid ""
+"turret {n}: shot at {what}, but the game didn't confirm it - tried again next time"
+msgstr ""
+
+msgid "turret {n}: this character isn't its keeper"
+msgstr ""
+
+msgid "turret {n}: would hit {what}"
+msgstr ""
+
+msgid "turret {n}: would shoot {what}"
+msgstr ""
+
+msgid "turret {n}: {why}"
 msgstr ""
 
 msgid "unavailable"
@@ -10381,7 +10922,7 @@ msgid "write it as: chores [check] [only=bank,donation]"
 msgstr ""
 
 msgid ""
-"write it as: construction_scan, construction_scan publish=broadcast or construction_scan auto=broadcast (announcement, broadcast or system), and for an announcement add lines=yes or lines=no to choose a line to each highland or one line"
+"write it as: construction_scan, construction_scan publish=broadcast or construction_scan auto=broadcast (announcement, broadcast or system), and for an announcement add lines=yes or lines=no to choose a line to each highland or one line; add taken=yes or taken=no to a scan to choose whether the highlands taken from other gangs are read too"
 msgstr ""
 
 msgid "write it as: hold key seconds"
@@ -10425,6 +10966,9 @@ msgstr ""
 
 msgid ""
 "written by Run, Autopilot: the best map for the level, with the Triggers lists around it"
+msgstr ""
+
+msgid "yes (in logs\\dialogs.log)"
 msgstr ""
 
 msgid "yesterday"
@@ -10544,6 +11088,21 @@ msgid ""
 "{elite} (a demonized elite) is {n} steps away - keeping {keep} steps from it"
 msgstr ""
 
+msgid "{entry} ({part})"
+msgstr ""
+
+msgid "{entry} - fires even if occupied"
+msgstr ""
+
+msgid "{entry} - paired with our turret in highland {turret}"
+msgstr ""
+
+msgid "{entry} is at or below {limit}% - not fired at"
+msgstr ""
+
+msgid "{entry} is in the list already."
+msgstr ""
+
 msgid "{field}: enter a number from {lo} to {hi}"
 msgstr ""
 
@@ -10562,7 +11121,16 @@ msgstr ""
 msgid "{games} games, {bots} bots running"
 msgstr ""
 
+msgid "{gang} highland {n}"
+msgstr ""
+
 msgid "{gang} is in the list already."
+msgstr ""
+
+msgid "{gang}'s list of highlands didn't show"
+msgstr ""
+
+msgid "{gang}, highland {n}"
 msgstr ""
 
 msgid "{gang}: already today ({note})"
@@ -10648,6 +11216,9 @@ msgstr ""
 
 msgid ""
 "{item}: the game hasn't shown what it heals yet. Until you type your own numbers below, the bot drinks it when {what} is below {pct}%, every {secs} seconds at most."
+msgstr ""
+
+msgid "{item}: {n} gold coins"
 msgstr ""
 
 msgid "{item}: {n} used x {price} = {cost} arnebia"
@@ -10899,10 +11470,23 @@ msgstr ""
 msgid "{name} was last seen on {map} at {x}, {y} - looking there"
 msgstr ""
 
+msgid ""
+"{name} was logged in from somewhere else again: trying to take it back in {n} minutes"
+msgstr ""
+
+msgid "{name} was logged in from somewhere else, and the day's farming is over"
+msgstr ""
+
+msgid "{name} was logged in from somewhere else: taking it back"
+msgstr ""
+
 msgid "{name} was taken by someone else - next one"
 msgstr ""
 
 msgid "{name} went to {map} - going too"
+msgstr ""
+
+msgid "{name}'s account is played in another game on this PC"
 msgstr ""
 
 msgid "{name}'s game is back on line by itself: carrying on in it"
@@ -10964,6 +11548,9 @@ msgstr ""
 msgid "{name}: {what}"
 msgstr ""
 
+msgid "{note} - tried {n} times today, left until the next game day"
+msgstr ""
+
 msgid "{now} of {top} ({pct}%)"
 msgstr ""
 
@@ -10989,6 +11576,9 @@ msgid "{npc} offers no exchange"
 msgstr ""
 
 msgid "{npc} offers no hunting bounty"
+msgstr ""
+
+msgid "{npc} was {far}; menu open: {menu}"
 msgstr ""
 
 msgid "{npc}'s menu didn't open its list - trying the next nearest shop"
@@ -11124,7 +11714,16 @@ msgstr ""
 msgid "{n} used up"
 msgstr ""
 
+msgid "{n} yards off"
+msgstr ""
+
 msgid "{n} {gem} went into the storehouse"
+msgstr ""
+
+msgid "{n} {item} (you had {have})"
+msgstr ""
+
+msgid "{n} {item} stay in the bag"
 msgstr ""
 
 msgid "{n} {item} still missing"
@@ -11144,6 +11743,9 @@ msgstr ""
 
 msgid ""
 "{other} is logged in now, not {name}: the run stops rather than farming as the wrong character"
+msgstr ""
+
+msgid "{path} already exists. Replace it?"
 msgstr ""
 
 msgid "{pct}% full ({load} of {max})"
@@ -11177,6 +11779,21 @@ msgid "{pet}: no free rebirth left today"
 msgstr ""
 
 msgid "{pet}: {n} free rebirths, assets {before} -> {after}"
+msgstr ""
+
+msgid "{piece} ({quality}): {fee} arnebia; needs {needs}; the bag makes {n}"
+msgstr ""
+
+msgid "{piece} came {grade}: that line is done"
+msgstr ""
+
+msgid "{piece} didn't come and nothing was taken"
+msgstr ""
+
+msgid "{piece} has a bonus: {bonus}"
+msgstr ""
+
+msgid "{player} at the {area}"
 msgstr ""
 
 msgid "{potion} (you have {n}):"
@@ -11267,6 +11884,10 @@ msgstr ""
 msgid "{skill} not cast at {name}: {why}"
 msgstr ""
 
+msgid ""
+"{skill} on every fresh corpse in sight, ours first and up to {most} others after each kill, while Vitality lasts ({n} now)"
+msgstr ""
+
 msgid "{skill} on our kills while Vitality lasts ({n} now)"
 msgstr ""
 
@@ -11302,10 +11923,10 @@ msgstr ""
 msgid "{skill}, {rank}; character level {level}"
 msgstr ""
 
-msgid "{skill}: {name}"
+msgid "{skill}: critical hits doubled for {seconds} s"
 msgstr ""
 
-msgid "{skill}: {seconds} s of critical hits for Relentless Slash"
+msgid "{skill}: {name}"
 msgstr ""
 
 msgid "{stage}, automatically: {job}"

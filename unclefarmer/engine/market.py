@@ -57,6 +57,8 @@ DETAILS_FLAG = 0x40             # the entry has details for the G key
 PAGE_WAIT = 4.0                 # seconds for the server's next page (measured: 0.25 s)
 SAID_WAIT = 2.5                 # seconds for a spoken answer (details: 0.26 s, a purchase: 0.27 s)
 POLL = 0.03
+OPEN_TRIES = 3                  # the marketplace's menu asked for before the market gives up (as talk())
+OPEN_RETRY_GAP = 2.0            # seconds between two asks
 BOUGHT_TEXT = re.compile(r"(?i)successfully\s+purchased")
 SELLER_TEXT = re.compile(r"(?i)seller\s+id\s*:\s*(\d+)")
 KEEP_SELLERS = 20000            # listing ids kept in the seller cache (the newest)
@@ -610,11 +612,18 @@ def open_market(b: Bot) -> dict[str, Any]:
         return top
     if top is not None:
         b.close_dialogs()
-    town.visit(b, ROLE)
-    top = _wait_new(b, None, lambda t: is_home(t) or read_page(t) is not None, 5.0)
-    if top is None:
-        raise Stopped(_("the marketplace didn't open its menu"))
-    return top
+    for attempt in range(1, OPEN_TRIES + 1):
+        town.visit(b, ROLE)
+        top = _wait_new(b, None, lambda t: is_home(t) or read_page(t) is not None, 5.0)
+        if top is not None:
+            return top
+        b.close_dialogs()
+        if attempt < OPEN_TRIES:
+            # an NPC's menu that didn't come once came at the next ask in the arnebia transfer
+            # (the merchant's list, the Blacksmith's): the marketplace is asked again, OPEN_TRIES in all
+            b.log(_("the marketplace didn't open its menu - asking once more"))
+            b.sleep(OPEN_RETRY_GAP)
+    raise Stopped(_("the marketplace didn't open its menu"))
 
 
 def goto(b: Bot, cat: int, order: int, page: int) -> Page | None:

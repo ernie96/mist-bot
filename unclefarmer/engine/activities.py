@@ -66,10 +66,12 @@ def _bounties(b: Bot, check: bool, _o: Mapping[str, Any]) -> object:
 def _construction_scan(b: Bot, _check: bool, o: Mapping[str, Any]) -> object:
     from . import constructionscan
     if o.get("auto"):
-        return constructionscan.scan_and_publish(b, o["auto"], o.get("lines"))
+        return constructionscan.scan_and_publish(b, o["auto"], o.get("lines"), o.get("taken"))
+    if o.get("then"):
+        return constructionscan.scan_and_publish(b, o["then"], o.get("lines"), o.get("taken"), need_rights=False)
     if o.get("publish"):
         return constructionscan.publish(b, o["publish"], o.get("lines"))
-    return constructionscan.scan(b)
+    return constructionscan.scan(b, o.get("taken"))
 
 
 def _crafting(key: str, setting: str, tool: str) -> Run:
@@ -90,6 +92,11 @@ def _gem_breaker(b: Bot, check: bool, _o: Mapping[str, Any]) -> object:
 def _potion_maker(b: Bot, check: bool, _o: Mapping[str, Any]) -> object:
     from . import potionmaker      # (it says "set it up first" itself)
     return potionmaker.run(b, potionmaker.config(b.p), check)
+
+
+def _craft_equipment(b: Bot, check: bool, _o: Mapping[str, Any]) -> object:
+    from . import craftgear         # (it says "set it up first" itself)
+    return craftgear.run(b, craftgear.config(b.p), check)
 
 
 def _dungeon(b: Bot, check: bool, o: Mapping[str, Any]) -> object:
@@ -123,6 +130,7 @@ ACTIVITIES: tuple[Activity, ...] = (
     Activity("gem_maker", N_("making gems"), _crafting("gem_maker", "gem_maker", N_("Gem Maker")), checks=True),
     Activity("gem_breaker", N_("breaking gems"), _gem_breaker, checks=True),
     Activity("potion_maker", N_("making potions"), _potion_maker, checks=True),
+    Activity("craft_equipment", N_("crafting equipment"), _craft_equipment, checks=True),
     Activity("enhance", N_("enhancing equipment"), _crafting("enhance", "enhancer", N_("Equipment Enhancer")),
              checks=True),
     # a dungeon farms: its loot is farming loot, so it has no results part of its own

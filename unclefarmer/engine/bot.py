@@ -18,7 +18,7 @@ from typing import Any
 from .. import trust
 from ..clock import CLOCK, Clock, StopFlag
 from ..link import GameLink
-from . import chests, repair
+from . import chests, fieldnotes, repair
 from .kills import KillTracker
 from .botparts.base import (CONFIRM, DIRECTIONS, NPC_HP, Respawned, Stopped, potion_kind, skill_things,
                             snap_map)
@@ -111,6 +111,7 @@ class Bot(ReadingMixin, KeysMixin, HealthMixin, WalkingMixin, BagMixin, TravelMi
         self.trusted = trust.Trusted()    # names or ids whose team invites are accepted
         self.gear = repair.Gear()         # wear warnings and repairs
         self.chests = chests.Chests()     # the chests opened, and those left alone a while
+        self.struck_notes = fieldnotes.Struck()   # monster casts on us and stuck walks, to the field log
         self.resting = False              # standing still to get HP back: a heal skill tops up to rest_until
         self.start_place = None           # (map, x, y) where the run started
         self.start_name = None            # the name the game gives that map
