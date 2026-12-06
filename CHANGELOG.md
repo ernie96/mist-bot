@@ -1,23 +1,21 @@
 # What's new
 
-## 1.0.16
+## 1.0.17
 
-This version comes with game agent 83. Uncle Farmer offers it when it starts: close your games
-first, then start them again. Taking back a character logged in from somewhere else needs it.
+This version comes with game agent 86. Uncle Farmer offers it when it starts: close your games
+first, then start them again.
 
 **Control by an AI assistant**
 
-- run_tool knows the new Craft equipment job (craft_equipment; it spends arnebia and materials, so
-  it asks you first; check_only reads the fees without crafting).
-- run_tool's description says that chores now include the daily turret shot, which can kill a
-  foreign player or damage another gang's highland; chores already asked you first.
-- The new settings (Craft equipment's list, Turret firing, repairing other gangs' highlands) are
-  read and changed with the character settings tools, as before.
+- read_conversations now gives each player's id, and marks a name remembered from an earlier
+  session, which may belong to someone else by now: reply to those by id.
+- The construction scanner's new "Send the whole report" box is an app setting, changed with
+  set_app_settings (construction_long) like the other scanner boxes.
 
-**Help menu**
+**Taken from an upstream pull request not yet in upstream's dev**
 
-- Upstream's new "Prepare a report for the developers" sits beside the fork's Telegram updates
-  channel and Donate.
+- The construction scanner's "Send the whole report" (below) comes from Yukie Nobuharu's pull
+  request #276 to Uncle Farmer, open when this version was made.
 
 **The bot learns more from the game, and asks the server nothing for it**
 
@@ -91,6 +89,37 @@ first, then start them again. Taking back a character logged in from somewhere e
 - What the game itself says in the chat about the server goes to the log, and a farm without kills
   says when the server has gone silent.
 - Needs the new agent: let Uncle Farmer reinstall it and restart the game.
+
+**Construction scanner: send the whole report**
+
+- New checkbox in Tools, Construction scanner: "Send the whole report, up to 1000 characters".
+  It is off by default.
+- Without it, a published report stops at 180 characters, as before, and ends with "and N more".
+  With it, the report can be up to 1000 characters, the game's limit for a gang announcement, a
+  broadcast and a system message. That fits every camp and highland a gang can have.
+- The setting also applies to Copy and to schedules.
+- Tested in the game: a broadcast and a system message of 644 characters and an announcement of
+  629 characters went out in full. With the box ticked, the app published a real 182-character
+  announcement in full, one line per place. Before, its last place would have been left out.
+
+## 1.0.16
+
+This version comes with game agent 83. Uncle Farmer offers it when it starts: close your games
+first, then start them again. Taking back a character logged in from somewhere else needs it.
+
+**Control by an AI assistant**
+
+- run_tool knows the new Craft equipment job (craft_equipment; it spends arnebia and materials, so
+  it asks you first; check_only reads the fees without crafting).
+- run_tool's description says that chores now include the daily turret shot, which can kill a
+  foreign player or damage another gang's highland; chores already asked you first.
+- The new settings (Craft equipment's list, Turret firing, repairing other gangs' highlands) are
+  read and changed with the character settings tools, as before.
+
+**Help menu**
+
+- Upstream's new "Prepare a report for the developers" sits beside the fork's Telegram updates
+  channel and Donate.
 
 **A character logged in from somewhere else is taken back**
 

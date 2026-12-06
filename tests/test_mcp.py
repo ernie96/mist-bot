@@ -525,7 +525,7 @@ def test_conversations_say_the_id_and_a_name_kept_from_an_earlier_session(
     """Upstream: a kept name only shows; the message goes by id. The answer says so."""
     w = FullWindow(os.getpid(), "Simchar", str(tmp_path / "schedules.json"))
     w.s["mcp_control"] = True
-    rows = [{"key": "a", "name": "Kim", "id": 2001, "server": "S1", "kept": True, "lines": []},
+    rows: list[dict[str, Any]] = [{"key": "a", "name": "Kim", "id": 2001, "server": "S1", "kept": True, "lines": []},
             {"key": "b", "name": "Lee", "id": 2002, "server": "S1", "kept": False, "lines": []}]
     w.chats[os.getpid()] = SimpleNamespace(unsupported=False, conversations=lambda: rows)
     got = piped(w).call("read_conversations", {})
