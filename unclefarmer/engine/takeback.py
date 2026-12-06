@@ -23,6 +23,7 @@ from ..i18n import _
 
 AGENT_KICKED = 83        # from here `kicked` tells why the server ended the connection
 ELSEWHERE = -11          # the account was logged in somewhere else
+TOO_OLD = -2             # the game's version: it updates itself as it starts
 BANNED = (-9, -12)       # the account itself: carrying the run on later is no use either
 AT_ONCE = 3              # times in a row the character is taken back at once ...
 LATER = 300.0            # ... then this many seconds before each next try
@@ -35,7 +36,7 @@ def refused(code: int) -> str | None:
         return _("the account is banned or may not log in")
     if code in (-6, -7, -8):
         return _("the saved account was refused: log in to it by hand once")
-    if code == -2:
+    if code == TOO_OLD:
         return _("the game is too old: update Mist World")
     if code == -3:
         return _("the PC's clock is wrong: set it, then start again")

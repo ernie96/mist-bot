@@ -7,9 +7,11 @@ reads anyway for the bag's load. A run's record is one JSON line in results/<Cha
 The bag's arnebia is kept two ways: what came in (picked up, sold) and what went out (shops,
 fares), each reading's change on its own side, with a reading on both sides of every trade and
 trip so a purchase never cancels out loot. Earnings are what came in, plus what the run's selling
-jobs (selling shards, cleaning the bag) brought; expenses are the items used up, at their stored
-prices; net earnings are the one less the other. A purchase is neither: a potion bought is an
-expense once it is drunk. Experience is counted from the sheet's "upgrading requires N experience":
+jobs (selling shards, cleaning the bag) brought; expenses are what the run bought at the shops, its
+own restocking before or after the farming too; net earnings are the one less the other. An item
+used up is counted, never priced: most potions are made, given, or come from events and the gang,
+and nothing in the bag tells them from bought ones (until 2026-12 each one drunk was an expense at
+the shop's price, whoever had paid for it or nobody). Experience is counted from the sheet's "upgrading requires N experience":
 it falls as experience comes in, and a level-up adds what was left of the old level (what was
 earned into the new one shows up from the next reading on). At the top level there is no such
 line; contribution goes up instead.
@@ -56,6 +58,7 @@ TOOLS: dict[str, str] = {"buy_collection": N_("Buying collection items"), "gem_m
                          "transfer": N_("Arnebia transfer")}
 # The jobs that turn a farming run's loot into arnebia: what they bring counts in its earnings.
 SELLING = ("sell_shards", "clean_bag")
+RESTOCK = "restock"          # the job that buys supplies: a farming run's own counts in its expenses
 MOVES = ("thrown", "sold", "stored", "bought", "withdrawn")
 OUT = ("thrown", "sold", "stored")      # left the bag after being picked up
 IN = ("bought", "withdrawn")            # came into the bag without being picked up
@@ -274,17 +277,11 @@ def is_shard(name: str) -> bool:
     return "shard" in name.lower()
 
 
-# Where an item's unit price comes from, for what a run's used-up items cost.
-SHOP = "shop"        # a shop's fixed price, from the game data (the cheapest NPC selling it for arnebia)
-SHARD = "shard"      # the Shard Market's price last read (data/shards.json): it changes, so an estimate
-Price = tuple[int, str]          # (arnebia each, SHOP or SHARD)
-
-
-def unit_prices() -> dict[str, Price]:
-    """{item (lower case): (arnebia each, where the price comes from)} for every item a price is
-    stored for. Shop prices are the game data's own, never changed here: a shop menu's price, else
-    the item record's; shard prices are the Shard Market's last reading (the game menu's Update shard prices)."""
-    out: dict[str, Price] = {}
+def shop_prices() -> dict[str, int]:
+    """{item (lower case): arnebia each} for every item a shop sells for arnebia. The game data's own
+    fixed prices, as knowledge.unit_price takes them: an NPC's own menu (the cheapest one selling
+    it), else the list of its kind of town shop, else the item record's."""
+    out: dict[str, int] = {}
     npcs: list[dict[str, Any]] = knowledge.data().get("npcs", [])
     for npc in npcs:
         goods: list[dict[str, Any]] = npc.get("goods") or []
@@ -293,8 +290,12 @@ def unit_prices() -> dict[str, Price]:
             if g.get("they") != "sell" or g.get("currency") != ARNEBIA or not _whole(price) or price <= 0:
                 continue
             key = str(g.get("item") or "").strip().lower()
-            if key and (key not in out or price < out[key][0]):
-                out[key] = (price, SHOP)
+            if key and (key not in out or price < out[key]):
+                out[key] = price
+    for listed in knowledge.shop_lists().values():
+        for key, price in listed.items():
+            if key not in out and price > 0:
+                out[key] = price
     items: list[dict[str, Any]] = knowledge.data().get("items", [])
     for it in items:
         # the item's own list price (toolboxes, hearthstones, Pet Rice Rolls: the grocers' menus
@@ -302,10 +303,7 @@ def unit_prices() -> dict[str, Price]:
         key = str(it.get("name") or "").strip().lower()
         price = it.get("price")
         if key and key not in out and _whole(price) and price > 0:
-            out[key] = (price, SHOP)
-    for name, price in _prices().items():
-        if _whole(price) and price > 0:
-            out[name] = (price, SHARD)
+            out[key] = price
     return out
 
 
@@ -313,40 +311,24 @@ def _whole(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def spending(used: Mapping[str, int], prices: Mapping[str, Price]) -> dict[str, dict[str, Any]]:
-    """What the used-up items cost: {item: {"n": how many were used, "price": arnebia each or None,
-    "source": SHOP | SHARD | None, "cost": n x price or None}}. An item with no stored price keeps
-    its count and a price of None: it is shown, never counted as free."""
-    out: dict[str, dict[str, Any]] = {}
-    for name, n in used.items():
-        if not _whole(n) or n <= 0:
-            continue
-        known = prices.get(name.strip().lower())
-        if known is None:
-            out[name] = {"n": n, "price": None, "source": None, "cost": None}
-        else:
-            out[name] = {"n": n, "price": known[0], "source": known[1], "cost": n * known[0]}
+def purchases(bought: Mapping[str, int], prices: Mapping[str, int]) -> dict[str, dict[str, int]]:
+    """What was bought at the shops: {item: {"n": how many, "cost": arnebia, "unpriced": how many of
+    them have no stored price, and so no cost}}."""
+    out: dict[str, dict[str, int]] = {}
+    for name, n in bought.items():
+        if _whole(n) and n > 0:
+            price = prices.get(name.strip().lower())
+            out[name] = {"n": n, "cost": n * (price or 0), "unpriced": 0 if price else n}
     return out
 
 
-def _add_spending(dst: dict[str, dict[str, Any]], src: Mapping[str, Any] | None) -> None:
-    """Add one record's spending to a total: counts and costs add up; the unit price is the last
-    record's, and "varied" says the records had different ones (the cost is still exact)."""
-    for name, s in (src or {}).items():
-        if not json.is_object(s) or not _whole(s.get("n")):
-            continue
-        d = dst.setdefault(name, {"n": 0, "price": None, "source": None, "cost": None})
-        d["n"] += s["n"]
-        price: object = s.get("price")
-        cost: object = s.get("cost")
-        if _whole(price) and _whole(cost):
-            if d["price"] is not None and d["price"] != price:
-                d["varied"] = True
-            d["price"], d["source"] = price, s.get("source")
-            before: int = d["cost"] or 0
-            d["cost"] = before + cost
-        else:
-            d["unpriced"] = d.get("unpriced", 0) + s["n"]
+def _add_purchases(dst: dict[str, dict[str, int]], src: Mapping[str, Any] | None) -> None:
+    for name, row in (src or {}).items():
+        if json.is_object(row):
+            d = dst.setdefault(name, {"n": 0, "cost": 0, "unpriced": 0})
+            for k in d:
+                v: object = row.get(k)
+                d[k] += v if _whole(v) else 0
 
 
 class _Part:
@@ -450,7 +432,7 @@ class Tally:
         self.combat.on = self.main == FARMING
         self.last_update = 0.0
         self.prices = _prices()
-        self.unit_prices = unit_prices()   # what used-up items cost, as stored when the run began
+        self.shop_prices = shop_prices()
         self.saved = False                 # save() writes a run's records once, however often it is called
         self.spoken = self.clock.time()    # for the spoken progress lines (results_every)
         self.deadlines: list[float] = []   # clock times the run ends at the latest (deadline())
@@ -696,7 +678,6 @@ class Tally:
             "items": {n: d for n, d in changes.items() if n.lower() != ARNEBIA and not is_shard(n)},
             "picked": picked, "used": used, "moved": moved,
             "arnebia_in": part.arnebia_in, "arnebia_out": part.arnebia_out,
-            "spent": spending(used, self.unit_prices),
             "contribution": part.gains["contribution"], "merit": part.gains["merit"],
             "experience": part.xp, "levels": part.levels,
             "level": s1.get("level", -1), "xp_needed": s1.get("xp_needed", -1),
@@ -706,6 +687,11 @@ class Tally:
         if farming:
             # what the run's own selling jobs brought in, from loot farming picked up
             rec["sales"] = sum(p.arnebia_in for k, p in self.parts.items() if k in SELLING)
+            paid: dict[str, dict[str, int]] = {}
+            for k in (FARMING, RESTOCK):
+                if k in self.parts:
+                    _add_purchases(paid, purchases(self.parts[k].moved["bought"], self.shop_prices))
+            rec["purchases"] = paid
             rec["maps"] = list(self.maps)
             rec["by_map"] = self._by_map(end)
             rec["combat"] = self.combat.result()
@@ -880,15 +866,16 @@ def adopt_old_file(who: str) -> bool:
 def _merge(old: str, own: str) -> bool:
     """The old file's records ahead of the own file's (they are older), none twice; then the old
     file goes. A failure on the way leaves both whole (the own file is written to a copy first)."""
-    with open(old, encoding="utf-8-sig") as f:
+    # surrogateescape: bytes that aren't text are copied as they are
+    with open(old, encoding="utf-8-sig", errors="surrogateescape") as f:
         before = [line.rstrip("\n") + "\n" for line in f if line.strip()]
-    with open(own, encoding="utf-8-sig") as f:
+    with open(own, encoding="utf-8-sig", errors="surrogateescape") as f:
         after = [line.rstrip("\n") + "\n" for line in f if line.strip()]
     have = {line.strip() for line in after}
     added = [line for line in before if line.strip() not in have]
     if added:
         copy_path = own + ".merging"
-        with open(copy_path, "w", encoding="utf-8") as f:
+        with open(copy_path, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.writelines(added + after)
             f.flush()
             os.fsync(f.fileno())
@@ -915,25 +902,34 @@ def runs(character: str, since: float | None = None, kind: str | None = FARMING,
     started in (from since, before until); kind = FARMING, TOOL or None for both."""
     out: list[Record] = []
     seen: set[str] = set()
+    restocks: dict[str, dict[str, Any]] = {}       # a run's start -> what its own restocking bought
     try:
         # utf-8-sig: a byte order mark at the start made the first record unreadable, and it was lost
-        with open(_readable(character), encoding="utf-8-sig") as f:
+        # errors: a byte that isn't text spoils its own line only, not the whole history
+        with open(_readable(character), encoding="utf-8-sig", errors="replace") as f:
             for line in f:
                 r = _record(line)
-                if r is None or (kind is not None and r.get("kind") != kind):
+                if r is None:
+                    continue
+                key = line.strip()
+                if key in seen:
+                    continue            # the same record written twice: its kills and usage count once
+                seen.add(key)
+                if r.get("tool") == RESTOCK:
+                    _add_purchases(restocks.setdefault(str(r.get("start")), {}), _bought(r))
+                if kind is not None and r.get("kind") != kind:
                     continue
                 if since is not None or until is not None:
                     started = start_time(r)
                     if started is None or (since is not None and started < since) \
                             or (until is not None and started >= until):
                         continue        # (a record whose start can't be read can't be in a period)
-                key = line.strip()
-                if key in seen:
-                    continue            # the same record written twice: its kills and usage count once
-                seen.add(key)
                 out.append(r)
     except OSError:
         pass
+    for r in out:
+        if r.pop("restock_apart", False):
+            _add_purchases(r["purchases"], restocks.get(str(r.get("start"))))
     return out
 
 
@@ -965,9 +961,26 @@ def _record(line: str) -> Record | None:
     if not json.is_object(raw):
         return None
     try:
-        return upgrade(raw)
+        r = upgrade(raw)
     except (ValueError, AttributeError, TypeError):
         return None
+    return r if _sound(r) else None
+
+
+def _counts(v: object) -> bool:
+    """{name: number}, or nothing."""
+    return v is None or (json.is_object(v) and all(
+        isinstance(n, (int, float)) and not isinstance(n, bool) for n in v.values()))
+
+
+def _sound(r: Record) -> bool:
+    """The record's tables have the shape the reports read."""
+    return (all(_counts(r.get(k)) for k in ("shards", "items", "picked", "used"))
+            and all(r.get(k) is None or (json.is_object(r[k]) and all(json.is_object(v) and _counts(v) for v in r[k].values()))
+                    for k in ("moved", "purchases"))
+            and (r.get("by_map") is None or (json.is_object(r["by_map"])
+                                             and all(str(k).isdecimal() and json.is_object(v) and _counts(v.get("shards"))
+                                                     for k, v in r["by_map"].items()))))
 
 
 def start_time(r: Record) -> float | None:
@@ -1006,34 +1019,36 @@ def upgrade(r: Record) -> Record:
         r["picked"] = {n: d for n, d in net.items() if d > 0}
         r["used"] = {n: -d for n, d in net.items() if d < 0}
         r["moved"] = {}
-    if "spent" not in r:
-        # from before spending was kept: costed at the prices stored now (shown as estimates anyway)
-        used: dict[str, int] = r.get("used") or {}
-        r["spent"] = spending(used, _current_prices())
     if "arnebia_in" not in r:
         # from before the arnebia was kept both ways: only its net change is known
         change: object = r.get("arnebia", 0)
         whole = change if _whole(change) else 0
         r["arnebia_in"], r["arnebia_out"] = max(0, whole), max(0, -whole)
         r["earnings_from_net"] = True
+    if r["kind"] == FARMING and "purchases" not in r:
+        # from before they were kept: what the bot bought, at the shops' fixed prices. A net change
+        # has the purchases in it already. The run's own restocking is a record apart (runs adds it).
+        r["purchases"] = {} if r.get("earnings_from_net") else _bought(r)
+        r["restock_apart"] = True
     return r
 
 
-_price_cache: dict[str, Price] | None = None
+def _bought(r: Record) -> dict[str, dict[str, int]]:
+    """What a saved record's job bought itself, at the shops' prices ({} when it isn't as we write it)."""
+    moved: object = r.get("moved")
+    bought: object = moved.get("bought") if json.is_object(moved) else None
+    return purchases(bought, _shop_prices()) if json.is_object(bought) else {}
 
 
-def _current_prices() -> dict[str, Price]:
-    """unit_prices(), read once rather than once per old record."""
+_price_cache: dict[str, int] | None = None
+
+
+def _shop_prices() -> dict[str, int]:
+    """shop_prices(), read once rather than once per old record (they are the game's, and fixed)."""
     global _price_cache
     if _price_cache is None:
-        _price_cache = unit_prices()
+        _price_cache = shop_prices()
     return _price_cache
-
-
-def forget_prices() -> None:
-    """After the prices changed (the game menu's Update shard prices): old records are costed afresh."""
-    global _price_cache
-    _price_cache = None
 
 
 def _merge_side(dst: dict[str, Any], src: dict[str, Any]) -> None:
@@ -1104,7 +1119,7 @@ def add_up(results: Iterable[Record]) -> Record:
     total: Record = {"runs": len(results), "minutes": 0.0, "paused_minutes": 0.0, "kills": 0, "deaths": 0, "chests": 0,
              "arnebia": 0, "arnebia_in": 0, "arnebia_out": 0, "sales": 0,
              "shards": {}, "shard_value": 0, "contribution": 0, "merit": 0, "experience": 0,
-             "levels": 0, "items": {}, "picked": {}, "used": {}, "moved": {}, "spent": {}, "level": -1, "xp_needed": -1,
+             "levels": 0, "items": {}, "picked": {}, "used": {}, "moved": {}, "purchases": {}, "level": -1, "xp_needed": -1,
              "combat": None, "kind": results[0]["kind"] if results else FARMING}
     for r in results:
         for k in ("minutes", "paused_minutes", "kills", "deaths", "chests", "arnebia", "arnebia_in", "arnebia_out", "sales",
@@ -1113,7 +1128,7 @@ def add_up(results: Iterable[Record]) -> Record:
             total[k] += v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
         for k in ("shards", "items", "picked", "used"):
             _add(total[k], r.get(k))
-        _add_spending(total["spent"], r.get("spent"))
+        _add_purchases(total["purchases"], r.get("purchases"))
         moved: dict[str, dict[str, int]] = r.get("moved") or {}
         for how, items in moved.items():
             _add(total["moved"].setdefault(how, {}), items)
@@ -1206,18 +1221,17 @@ def _clock(minutes: object, up: bool = False) -> str:
     return "%02d:%02d" % (h, m)
 
 
-def earnings(r: Record) -> tuple[int, int | None, int]:
+def earnings(r: Record) -> tuple[int, int, int]:
     """(earnings so far, total expenses, net earnings) of a farming record, in arnebia. Earnings:
     the arnebia that came into the bag (picked up, sold) and what the run's selling jobs brought;
-    expenses: the items used up at their stored prices (None when nothing used up has a price);
-    items with no stored price are left out, as in the spending lines. Purchases are neither."""
+    expenses: what the run bought at the shops. Items used up, taken out of the storehouse or
+    thrown away cost nothing here, and fares are no purchase."""
     def num(v: object) -> int:
         return v if _whole(v) else 0
     gross = num(r.get("arnebia_in")) + num(r.get("sales"))
-    spent: dict[str, dict[str, Any]] = r.get("spent") or {}
-    costs = [s["cost"] for s in spent.values() if json.is_object(s) and _whole(s.get("cost"))]
-    expenses = sum(costs) if costs else None
-    return gross, expenses, gross - (expenses or 0)
+    bought: dict[str, dict[str, int]] = r.get("purchases") or {}
+    expenses = sum(num(row.get("cost")) for row in bought.values())
+    return gross, expenses, gross - expenses
 
 
 def _time_lines(r: Record) -> list[str]:
@@ -1240,22 +1254,17 @@ def _time_lines(r: Record) -> list[str]:
 
 def _earnings_lines(r: Record) -> list[str]:
     gross, expenses, net = earnings(r)
-    spent: dict[str, dict[str, Any]] = r.get("spent") or {}
-    shards = any(json.is_object(s) and s.get("source") == SHARD and _whole(s.get("cost")) for s in spent.values())
-    unpriced = sum(s.get("unpriced", 0) if _whole(s.get("cost")) else (s.get("n") or 0)
-                   for s in spent.values() if json.is_object(s))
+    bought: dict[str, dict[str, int]] = r.get("purchases") or {}
+    unpriced = sum(row.get("unpriced") or 0 for row in bought.values())
     out = [_("Earnings so far: {n} arnebia (picked up and sold)", n=_n(gross))]
-    line = _("Total expenses: {n} arnebia (items used up, at their stored prices)", n=_n(expenses or 0))
-    if shards:
-        line += _(" - estimated: it includes shards")
+    line = _("Total expenses: {n} arnebia (bought at the shops)", n=_n(expenses))
     if unpriced:
-        line += _(" - {n} used up with no stored price, not counted", n=_n(unpriced))
+        line += _(" - {n} bought with no stored price, not counted", n=_n(unpriced))
     out.append(line)
     out.append(_("Net earnings: {n} arnebia", n=("+" if net > 0 else "") + _n(net)))
     paid = r.get("arnebia_out")
     if _whole(paid) and paid > 0:
-        out.append(_("Arnebia paid out at shops and for fares: {n} (a bought item is an expense once it is used up)",
-                     n=_n(paid)))
+        out.append(_("Arnebia paid out while farming, fares included: {n}", n=_n(paid)))
     if r.get("earnings_from_net"):
         out.append(_("Older runs kept only the bag's net arnebia change: their earnings are counted from that"))
     return out
@@ -1401,40 +1410,14 @@ def _moved_lines(moved: dict[str, dict[str, int]], hows: Iterable[str]) -> list[
     return out
 
 
-def _spent_line(name: str, s: dict[str, Any]) -> str:
-    each = _("about {price}", price=_n(s["price"])) if s.get("varied") else _n(s["price"])
-    line = _("{item}: {n} used x {price} = {cost} arnebia", item=name, n=_n(s["n"]), price=each, cost=_n(s["cost"]))
-    if s.get("unpriced"):
-        line += " " + _("(and {n} more with no price then)", n=_n(s["unpriced"]))
-    return "    " + line
-
-
-def _spending_lines(spent: dict[str, dict[str, Any]] | None) -> list[str]:
-    """What the used-up items cost, from the prices stored when the run was saved: shop items at
-    the shop's fixed price, shards at the Shard Market price last read - which changes, so those
-    are said to be estimates before they are listed. Items used without a stored price are named,
-    never counted as free. Bought items are not here: buying is not using."""
-    spent = spent or {}
-    priced = {n: s for n, s in spent.items() if _whole(s.get("cost")) and _whole(s.get("price")) and s.get("n")}
-    unpriced = sorted((n for n, s in spent.items() if n not in priced and s.get("n")), key=str.lower)
-    if not priced and not unpriced:
-        return []
-    out = [_("Arnebia spent on items used up (from the stored prices; bought items are not counted here):")]
-    shop = _biggest({n: s["cost"] for n, s in priced.items() if s.get("source") != SHARD})
-    shards = _biggest({n: s["cost"] for n, s in priced.items() if s.get("source") == SHARD})
-    if shop:
-        out.append(_("At the shops' fixed prices:"))
-        out += [_spent_line(n, priced[n]) for n, _c in shop]
-    if shards:
-        out.append(_("Shard prices change at the Shard Market, so these prices are estimated:"))
-        out += [_spent_line(n, priced[n]) for n, _c in shards]
-    if priced:
-        total = sum(s["cost"] for s in priced.values())
-        out.append(_("Total arnebia spent on items used: {n}", n=_n(total)) +
-                   (_(" (estimated: it includes shards)") if shards else ""))
-    if unpriced:
-        out.append(_("No price stored, not counted: {list}", list=", ".join(
-            "%s %s" % (_n(spent[n]["n"]), n) for n in unpriced)))
+def _purchase_lines(bought: dict[str, dict[str, int]] | None) -> list[str]:
+    """What the run bought, the dearest first, each with what it cost."""
+    rows = sorted((bought or {}).items(), key=lambda kv: (-(kv[1].get("cost") or 0), kv[0].lower()))
+    out = [_("Bought:")] if rows else []
+    for name, row in rows:
+        n, cost = _n(row.get("n") or 0), row.get("cost") or 0
+        out.append("    " + (_("{n} {item} for {cost} arnebia", n=n, item=name, cost=_n(cost)) if cost
+                             else "%s %s" % (n, name)))
     return out
 
 
@@ -1490,12 +1473,12 @@ def report(r: Record, title: str) -> str:
         for n, v in other:
             fate = _fate(n, moved)
             lines.append("    +%s %s%s" % (_n(v), n, " (%s)" % fate if fate else ""))
-    lines += _moved_lines(moved, IN)
+    lines += _purchase_lines(r.get("purchases"))
+    lines += _moved_lines(moved, ("withdrawn",))
     used = _biggest(r.get("used"))
     if used:
         lines.append(_("Used up:"))
         lines += ["    %s %s" % (_n(v), n) for n, v in used]
-    lines += _spending_lines(r.get("spent"))
     if not gained and len(lines) == loot:
         lines.append(_("Nothing gained yet."))
     if "combat" in r:
@@ -1526,7 +1509,6 @@ def _tool_report(r: Record, title: str) -> str:
     if used:
         lines.append(_("Used up:"))
         lines += ["    %s %s" % (_n(v), n) for n, v in used]
-    lines += _spending_lines(r.get("spent"))
     lines += _moved_lines(r.get("moved") or {}, IN + OUT)
     if len(lines) <= 2:
         lines.append(_("Nothing changed in the bag."))

@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from ..bot import Bot
 
 AGENT_HEALTH = 36       # from here the agent counts the game's out-of-memory errors (`health`)
+AGENT_ANSWERS = 84      # from here it knows when the server last answered a request (`notices`)
+MAP = "mem map"
 HEALTH_EVERY = 10.0     # seconds between health reads while running
 MEMORY_EVERY = 1800.0   # seconds between the game-memory lines in the log
 MEMORY_LOW_MB = 200     # address space left when the game is close to freezing: said once
@@ -103,6 +105,7 @@ class ReadingMixin(Parts):
             self.daily_done = True
             raise Stopped(_("it's {time} - the day's farming is over (the drop time resets at {reset})",
                             time=time.strftime("%H:%M"), reset=self.daily_reset))
+        self._check_server()
         if self._pause.is_set():
             walking = set(self.held)
             self.let_go()
@@ -253,6 +256,24 @@ class ReadingMixin(Parts):
                      + (_(", {n} threads", n=threads) if threads else ""))
         self._memory_at = now
 
+    _server_at = 0.0
+
+    def _check_server(self) -> None:
+        """Every few seconds: does the server still answer? A dead one leaves the world on the screen
+        and often the connection open, with nothing in it working (deadserver)."""
+        now = self.clock.time()
+        if now < self._server_at or getattr(self, "agent_version", 0) < AGENT_ANSWERS:
+            return
+        from .. import deadserver              # here: it opens menus, which the Bot is part of
+        self._server_at = now + deadserver.look(as_bot(self))
+
+    def wait_for_server(self) -> None:
+        """Logged out of a server that is dead: back once it is there again. The wait is _read's, as for
+        a connection the server closed itself."""
+        self.__dict__["server_down"] = True
+        self._server_away()
+        self._read("mem self", lambda s: "error" not in s)
+
     def wait_keys_free(self) -> None:
         """While any of the game's text boxes is open (static Win.w != 0, e.g. mode 5 = a chat
         line), its keyboard handler drops every key we press. Players open a chat line on purpose
@@ -308,6 +329,9 @@ class ReadingMixin(Parts):
             return self.RECONNECT_RETRY     # (stopped or paused, the character is whoever's has it)
         code = self._kick_code()
         no = takeback.refused(code)
+        if code == takeback.TOO_OLD:
+            # after a maintenance the game updates itself as it starts: opened again, not given up
+            raise GameLost(_("the server ended the connection: {why}", why=no), connection=True)
         if no is not None:
             raise GameLost(_("the server ended the connection: {why}", why=no), connection=True, refused=code)
         back: takeback.TakeBack = self.__dict__.setdefault("take_back", takeback.TakeBack())
@@ -330,7 +354,54 @@ class ReadingMixin(Parts):
             if back.kicked():
                 self.log(_("{name} was logged in from somewhere else: taking it back", name=name), speak=True)
         self.note_lost_screen()
-        return None if reconnect() else self.RECONNECT_RETRY
+        return None if reconnect() else self._server_away()
+
+    def _server_away(self) -> float:
+        """A try at logging back in failed: the seconds to the next one. While the server doesn't answer
+        (a restart, a crash, or the player's own internet) they grow further apart, for hours, and
+        the time isn't the run's; GameLost once it is no use waiting."""
+        from .. import restarts            # here: restarts opens menus, which the Bot is part of
+        now = self.clock.time()
+        away: restarts.Outage | None = self.__dict__.get("outage")
+        down = bool(self.__dict__.get("server_down"))
+        if away is None and not down:
+            return self.RECONNECT_RETRY
+        if away is None:
+            away = self.__dict__["outage"] = restarts.Outage(now)
+            self.log(_("the server is restarting, as announced: waiting for it to come back")
+                     if restarts.expected(as_bot(self)) else
+                     _("the server doesn't answer: waiting for it to come back"), speak=True)
+            tally = getattr(self, "tally", None)
+            if tally is not None:
+                tally.pause(None)
+        if self.daily_stop_at and now >= self.daily_stop_at and now - away.since >= self.RECONNECT_FOR:
+            # (a moment's cut on the way home, after the stop, is got over as any other)
+            raise GameLost(_("the server didn't come back, and the day's farming is over"), connection=True,
+                           refused=takeback.ELSEWHERE)
+        if away.over(now):
+            raise GameLost(_("the server didn't come back in {n} hours", n=round(away.MOST / 3600)), connection=True,
+                           refused=takeback.ELSEWHERE)
+        if away.stuck(now, down):
+            raise GameLost(_("the server is back, but logging in to it fails"), connection=True)
+        return away.gap(now)
+
+    def _server_back(self) -> None:
+        """Our character can be read again after the server was away."""
+        away: Any = self.__dict__.pop("outage", None)
+        if away is None:
+            return
+        from .. import restarts            # (as in _server_away)
+        restarts.came_through(as_bot(self))
+        self.__dict__["server_down"] = False
+        # as after a pause: a walk plans again, a fight's clocks count from now
+        self.resumed_at, self._snap_at = self.clock.time(), 0.0
+        self.pause_moves += 1
+        self.__dict__.pop("xpcard", None)      # a restart wipes the experience card: it is looked at afresh
+        tally = getattr(self, "tally", None)
+        if tally is not None:
+            tally.resume(None)
+        self.log(_("the server is back after {n} minutes: going on",
+                   n=max(1, round((self.clock.time() - away.since) / 60))), speak=True)
 
     def _read(self, line: str, good: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
         began = self.clock.time()
@@ -340,8 +411,11 @@ class ReadingMixin(Parts):
             r = self._game.json(line)
             back: takeback.TakeBack | None = self.__dict__.get("take_back")
             if good(r):
-                if back is not None and back.out:
-                    back.done(self.clock.time())
+                # (the map says nothing of our character: the game keeps it through a lost connection)
+                if line != MAP:
+                    if back is not None and back.out:
+                        back.done(self.clock.time())
+                    self._server_back()
                 return r
             why = (r.get("error") if jsonio.is_object(r) else None) or "?"
             if self._once == "pause" or (self._once and why.startswith(self.CONNECTION_GONE)):
@@ -362,10 +436,12 @@ class ReadingMixin(Parts):
                 next_reconnect = now + again
                 if again > self.RECONNECT_RETRY:
                     began = next_reconnect        # waiting on purpose: the patience counts from the next try
+            away = self.__dict__.get("outage") is not None
             if self.clock.time() >= say_at:
-                say_at = self.clock.time() + self.WAITING_EVERY
+                say_at = self.clock.time() + self.WAITING_EVERY * (5 if away else 1)
                 self.log(_("still waiting for the game: {why}", why=why))
-            held_off = back is not None and back.due is not None      # waiting for the next try, on purpose
+            # waiting for the next try, on purpose: at someone else's login, or for the server
+            held_off = why.startswith(self.CONNECTION_GONE) and (away or (back is not None and back.due is not None))
             if not held_off and (not why.startswith(self.TRANSIENT)
                                  or self.clock.time() > began + self._patience(why, taken)):
                 if why.startswith(self.CONNECTION_GONE):
@@ -423,7 +499,9 @@ class ReadingMixin(Parts):
         """Before each try at logging back in: what the game shows (the window over the lost world,
         its entries, and its last spoken lines), into the log and logs/dialogs.log - the game's own
         voice is off while the bot runs, so this is the only way to know what it said."""
+        from .. import restarts            # (as in _server_away)
         try:
+            restarts.hear(as_bot(self))    # a restart said in the chat's last seconds
             d = self._game.json("dialog")
             top: dict[str, Any] = (d.get("top") or {}) if jsonio.is_object(d) and d.get("ok") else {}
             texts = [t for row in top.get("rows", []) for e in row if e
@@ -436,9 +514,13 @@ class ReadingMixin(Parts):
             if texts:
                 note = getattr(self, "note_dialog", None)
                 if note is not None:
-                    note(d, "shown while the game's connection is lost")
-            if texts or lines:
-                self.log(_("the game shows: {shown}", shown=" / ".join((texts + lines[-3:])[:8])))
+                    note(d, "shown while the game's connection is lost", self._snap_map_id or 0)
+            shown = " / ".join((texts + lines[-3:])[:8])
+            away: Any = self.__dict__.get("outage")
+            if shown and (away is None or shown != away.shown):       # (a long wait: once, not at every try)
+                self.log(_("the game shows: {shown}", shown=shown))
+            if away is not None:
+                away.shown = shown
         except Exception as e:          # a note is a convenience; never stop a reconnect for it
             carry_on(e, "noting what the game shows")
 
@@ -495,7 +577,7 @@ class ReadingMixin(Parts):
 
     def _map_now(self) -> int:
         """What the game says this instant: 0 in the middle of a map change."""
-        return self._read("mem map", lambda m: "error" not in m)["id"]
+        return self._read(MAP, lambda m: "error" not in m)["id"]
 
     def settled_map(self, seconds: float = 15) -> int:
         """The map once a map change has finished. Mid-teleport the game reports map 0 and has no

@@ -198,6 +198,8 @@ def user_dirs(_user_base: str, monkeypatch: pytest.MonkeyPatch) -> None:
     gameids.forget()            # no table read for another test's folders
     # each test notes the game's numbers apart: nothing a test noted is saved when Python exits
     monkeypatch.setattr(learnids, "_notes", learnids.Notes())
+    from unclefarmer import playernames
+    monkeypatch.setattr(playernames, "store", playernames.Store())       # and the players' names
 
 
 @pytest.fixture

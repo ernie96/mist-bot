@@ -11,9 +11,6 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 
-msgid " (estimated: it includes shards)"
-msgstr " (tahmini: parçaları da içerir)"
-
 msgid " (locked here)"
 msgstr " (burada kilitli)"
 
@@ -26,11 +23,8 @@ msgstr " (saatte {rate})"
 msgid " ({rate} casts an hour)"
 msgstr " (saatte {rate} kullanım)"
 
-msgid " - estimated: it includes shards"
-msgstr " - tahmini: parçaları da içerir"
-
-msgid " - {n} used up with no stored price, not counted"
-msgstr " - kayıtlı fiyatı olmayan {n} tükenen, sayılmadı"
+msgid " - {n} bought with no stored price, not counted"
+msgstr ""
 
 msgid "\"{keys}\": a shortcut needs a key besides Ctrl, Alt and Shift."
 msgstr "\"{keys}\": bir kısayola Ctrl, Alt ve Shift dışında bir tuş gerekir."
@@ -902,9 +896,6 @@ msgstr "(Aynı boyuttaki {twin} üzerinden alındı.)"
 msgid "(a development build)"
 msgstr "(bir geliştirme sürümü)"
 
-msgid "(and {n} more with no price then)"
-msgstr "(ve o sırada fiyatı olmayan {n} tane daha)"
-
 msgid "(no notes)"
 msgstr "(not yok)"
 
@@ -1338,15 +1329,8 @@ msgstr "Çev&remdeki alan"
 msgid "Arnebia"
 msgstr "Arnebia"
 
-msgid ""
-"Arnebia paid out at shops and for fares: {n} (a bought item is an expense once it is used up)"
+msgid "Arnebia paid out while farming, fares included: {n}"
 msgstr ""
-"Dükkanlarda ve yol ücretlerinde ödenen arnebia: {n} (satın alınan eşya, tükenince gider sayılır)"
-
-msgid ""
-"Arnebia spent on items used up (from the stored prices; bought items are not counted here):"
-msgstr ""
-"Tükenen eşyalara harcanan arnebia (kayıtlı fiyatlardan; satın alınan eşyalar burada sayılmaz):"
 
 msgid "Arnebia the payer always &keeps:"
 msgstr ""
@@ -1381,9 +1365,6 @@ msgstr "Seçtiğim bir yerde"
 
 msgid "At the &end of the chain:"
 msgstr ""
-
-msgid "At the shops' fixed prices:"
-msgstr "Dükkanların sabit fiyatlarıyla:"
 
 msgid "Attack keys: enter keys separated by spaces, for example: j y . h"
 msgstr "Saldırı tuşları: tuşları boşlukla ayırarak gir, örneğin: j y . h"
@@ -3854,9 +3835,6 @@ msgstr "Henüz plan yok"
 msgid "No plans yet. Press New plan to make one."
 msgstr "Henüz plan yok. Oluşturmak için Yeni plan'a bas."
 
-msgid "No price stored, not counted: {list}"
-msgstr "Kayıtlı fiyatı yok, sayılmadı: {list}"
-
 msgid "No release of Uncle Farmer can be seen on GitHub yet."
 msgstr "GitHub'da henüz Uncle Farmer sürümü görünmüyor."
 
@@ -4938,9 +4916,6 @@ msgstr ""
 
 msgid "Shard Market price when last seen: {price} arnebia"
 msgstr "Son görülen Parça pazarı fiyatı: {price} arnebia"
-
-msgid "Shard prices change at the Shard Market, so these prices are estimated:"
-msgstr "Parça fiyatları Parça pazarında değiştiği için bu fiyatlar tahminidir:"
 
 msgid "Shards"
 msgstr "Parçalar"
@@ -6039,6 +6014,10 @@ msgstr "Bu karakterin yer eklenecek bir toplama becerisi yok."
 msgid "This character only"
 msgstr ""
 
+msgid ""
+"This conversation with {name} is on server {server}, not the one this game is on now: the same id is another player here."
+msgstr ""
+
 msgid "This copy"
 msgstr "Bu kopya"
 
@@ -6210,11 +6189,8 @@ msgstr "Araçlar"
 msgid "Total"
 msgstr ""
 
-msgid "Total arnebia spent on items used: {n}"
-msgstr "Kullanılan eşyalara harcanan toplam arnebia: {n}"
-
-msgid "Total expenses: {n} arnebia (items used up, at their stored prices)"
-msgstr "Toplam gider: {n} arnebia (tükenen eşyalar, kayıtlı fiyatlarıyla)"
+msgid "Total expenses: {n} arnebia (bought at the shops)"
+msgstr ""
 
 msgid "Travel"
 msgstr "Yolculuk"
@@ -6805,6 +6781,9 @@ msgstr "bir koşul veya değer eksik"
 msgid "a death now costs less than {n} experience - stopped"
 msgstr ""
 
+msgid "a login by hand is under way"
+msgstr "elle giriş yapılıyor"
+
 msgid "a monster"
 msgstr "bir canavar"
 
@@ -6844,6 +6823,9 @@ msgstr "bir sub için ad gerekli"
 msgid "a talent reset costs {cost} arnebia, there is {have} - nothing changed"
 msgstr ""
 
+msgid "a text box is open in the game"
+msgstr "oyunda bir metin kutusu açık"
+
 msgid ""
 "a text box is open in the game (chat?) - the game ignores keys until you close it with Escape"
 msgstr ""
@@ -6856,9 +6838,6 @@ msgstr ""
 
 msgid "about to be killed by someone else"
 msgstr "başkası tarafından öldürülmek üzere"
-
-msgid "about {price}"
-msgstr "yaklaşık {price}"
 
 msgid "accepted into the team: {names}"
 msgstr ""
@@ -6921,6 +6900,9 @@ msgid ""
 "already on {map}, where this run farms first - the Before farming list is skipped"
 msgstr ""
 "zaten bu çalışmanın ilk farm yaptığı {map} üzerinde - Farmdan önce listesi atlanıyor"
+
+msgid "an announcement about the server wasn't understood: {line}"
+msgstr "sunucuyla ilgili bir duyuru anlaşılamadı: {line}"
 
 msgid "another character came in"
 msgstr ""
@@ -7559,6 +7541,11 @@ msgstr ""
 msgid ""
 "couldn't read the equipment in the bag before farming: none of it is thrown away for now"
 msgstr "farm öncesi çantadaki ekipman okunamadı: şimdilik hiçbiri atılmıyor"
+
+msgid ""
+"couldn't read the server's announcements (the notices menu): looking again at the next one"
+msgstr ""
+"sunucunun duyuruları okunamadı (duyuru menüsü): bir sonrakinde yeniden bakılacak"
 
 msgid "couldn't read the storehouse's list: only the bag counts"
 msgstr ""
@@ -8609,6 +8596,11 @@ msgstr "{code} ({what}) için boş ifade yuvası yok"
 msgid "no empty skill key for {skills}, so the bot can't use them"
 msgstr "{skills} için boş beceri tuşu yok, bot bunları kullanamaz"
 
+msgid ""
+"no experience card started: the server restarts at {time}, which wipes it"
+msgstr ""
+"deneyim kartı başlatılmadı: sunucu {time} saatinde yeniden başlıyor ve kartı siliyor"
+
 msgid "no farming map fits level {level}"
 msgstr ""
 
@@ -8711,6 +8703,9 @@ msgstr "bu seviye için boş yeri olan oda yok"
 
 msgid "no runs yet"
 msgstr "henüz çalışma yok"
+
+msgid "no saved account"
+msgstr "kayıtlı hesap yok"
 
 msgid "no search yet"
 msgstr ""
@@ -9709,9 +9704,9 @@ msgid "supplies for the dungeon: {what}"
 msgstr "zindan için sarf malzemeleri: {what}"
 
 msgid ""
-"survey cities, survey all, survey everything, survey here, or survey <map>"
+"survey cities, survey all, survey everything, survey here, or survey <map>, each with brief after it or not"
 msgstr ""
-"survey cities, survey all, survey everything, survey here ya da survey <harita>"
+"survey cities, survey all, survey everything, survey here ya da survey <harita>, her birinin ardından brief ile ya da brief olmadan"
 
 msgid "survey finished"
 msgstr "keşif bitti"
@@ -10312,6 +10307,9 @@ msgid ""
 msgstr ""
 "oyunun yalnızca {left} MB belleği kaldı - yakında donabilir; ilk fırsatta yeniden başlat"
 
+msgid "the game is connecting again by itself"
+msgstr "oyun kendiliğinden yeniden bağlanıyor"
+
 msgid ""
 "the game is running an older Uncle Farmer agent - restart Mist World so it loads the new one"
 msgstr ""
@@ -10370,6 +10368,9 @@ msgstr ""
 
 msgid "the game says {item} isn't for the payer's class"
 msgstr ""
+
+msgid "the game says: {line}"
+msgstr "oyun diyor ki: {line}"
 
 msgid "the game seems frozen: nothing in it has moved - it is opened again"
 msgstr ""
@@ -10693,11 +10694,64 @@ msgstr "kayıtlı hesap reddedildi: bir kez elle giriş yapın"
 msgid "the script is too long (over {max} characters)"
 msgstr "betik çok uzun ({max} karakter üstü)"
 
+msgid "the server answers again: going on"
+msgstr "sunucu yeniden yanıt veriyor: devam ediliyor"
+
+msgid "the server answers nothing, and the game couldn't be logged out: {why}"
+msgstr "sunucu hiçbir şeye yanıt vermiyor ve oyundan çıkış yapılamadı: {why}"
+
+msgid "the server didn't come back in {n} hours"
+msgstr "sunucu {n} saatte geri gelmedi"
+
+msgid "the server didn't come back, and the day's farming is over"
+msgstr "sunucu geri gelmedi ve günün farmı bitti"
+
+msgid "the server doesn't answer"
+msgstr "sunucu yanıt vermiyor"
+
+msgid "the server doesn't answer: waiting for it to come back"
+msgstr "sunucu yanıt vermiyor: geri gelmesi bekleniyor"
+
 msgid "the server ended the connection: {why}"
 msgstr "sunucu bağlantıyı sonlandırdı: {why}"
 
+msgid ""
+"the server has answered nothing for {n} seconds: logging out of the dead game"
+msgstr ""
+"sunucu {n} saniyedir hiçbir şeye yanıt vermiyor: donmuş oyundan çıkılıyor"
+
+msgid "the server has sent nothing for {n} seconds"
+msgstr "sunucu {n} saniyedir hiçbir şey göndermedi"
+
+msgid "the server is back after {n} minutes: going on"
+msgstr "sunucu {n} dakika sonra geri geldi: devam ediliyor"
+
+msgid "the server is back, but logging in to it fails"
+msgstr "sunucu geri geldi, ama giriş yapılamıyor"
+
+msgid "the server is restarting, as announced: waiting for it to come back"
+msgstr "sunucu duyurulduğu gibi yeniden başlıyor: geri gelmesi bekleniyor"
+
 msgid "the server refuses this PC"
 msgstr "sunucu bu bilgisayarı reddediyor"
+
+msgid "the server restarts at {time} (in {left}): farming until then"
+msgstr ""
+"sunucu {time} saatinde yeniden başlıyor ({left} sonra): o zamana kadar farma devam"
+
+msgid "the server restarts at {time} - not going into {cave} now"
+msgstr "sunucu {time} saatinde yeniden başlıyor - şimdi {cave} içine girilmiyor"
+
+msgid "the server sent nothing"
+msgstr "sunucu hiçbir şey göndermedi"
+
+msgid ""
+"the server was there after all: the bot won't log out for missing answers again in this run"
+msgstr ""
+"sunucu aslında yerindeydi: bot bu çalışmada eksik yanıtlar yüzünden bir daha çıkış yapmayacak"
+
+msgid "the server's restart is cancelled, its announcement says"
+msgstr "duyuruya göre sunucunun yeniden başlatılması iptal edildi"
 
 msgid "the setting menu didn't open"
 msgstr ""
@@ -10993,6 +11047,9 @@ msgstr "{n} {item} atılıyor (çanta yöneticisi öyle diyor)"
 msgid "tidying up after crafting failed: {why}"
 msgstr ""
 
+msgid "timed out waiting for character picker"
+msgstr "karakter listesi gelmedi"
+
 msgid "to {name}"
 msgstr "{name} kişisine"
 
@@ -11160,6 +11217,9 @@ msgstr "wait_until: timeout= 1 ile {most} saniye arasıdır, {value} değil"
 
 msgid "waiting for the game opened for {name} to start"
 msgstr ""
+
+msgid "waiting in the server's queue"
+msgstr "sunucu kuyruğunda bekleniyor"
 
 msgid "walk to the enemy"
 msgstr "düşmana yürü"
@@ -11571,9 +11631,6 @@ msgstr ""
 
 msgid "{item}: {n} gold coins"
 msgstr ""
-
-msgid "{item}: {n} used x {price} = {cost} arnebia"
-msgstr "{item}: {n} kullanıldı x {price} = {cost} arnebia"
 
 msgid "{item}: {why}"
 msgstr ""
@@ -12022,6 +12079,9 @@ msgstr "üst üste {n} parti alınamadı"
 msgid "{n} made or received"
 msgstr "{n} yapıldı veya alındı"
 
+msgid "{n} min"
+msgstr "{n} dk"
+
 msgid "{n} minutes"
 msgstr "{n} dakika"
 
@@ -12086,6 +12146,9 @@ msgid "{n} {gem} went into the storehouse"
 msgstr ""
 
 msgid "{n} {item} (you had {have})"
+msgstr ""
+
+msgid "{n} {item} for {cost} arnebia"
 msgstr ""
 
 msgid "{n} {item} stay in the bag"
@@ -12419,6 +12482,15 @@ msgstr ""
 msgid "{w} by {h} tiles, {n} exits."
 msgstr "{w} x {h} kare, {n} çıkış."
 
+#~ msgid " (estimated: it includes shards)"
+#~ msgstr " (tahmini: parçaları da içerir)"
+
+#~ msgid " - estimated: it includes shards"
+#~ msgstr " - tahmini: parçaları da içerir"
+
+#~ msgid " - {n} used up with no stored price, not counted"
+#~ msgstr " - kayıtlı fiyatı olmayan {n} tükenen, sayılmadı"
+
 #~ msgid ""
 #~ "&Construction builds a day (the game allows 2; free, each pays contribution and arnebia):"
 #~ msgstr ""
@@ -12426,6 +12498,9 @@ msgstr "{w} x {h} kare, {n} çıkış."
 
 #~ msgid "&Names or ids (separated by commas):"
 #~ msgstr "Adlar veya kimlikler (virgülle ayrılmış): (&N)"
+
+#~ msgid "(and {n} more with no price then)"
+#~ msgstr "(ve o sırada fiyatı olmayan {n} tane daha)"
 
 #~ msgid "(no notes)"
 #~ msgstr "(not yok)"
@@ -12443,6 +12518,19 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ "Another program is using {keys}, so {action} won't work from everywhere."
 #~ msgstr ""
 #~ "Başka bir program {keys} tuşunu kullanıyor, bu yüzden {action} her yerde çalışmayacak."
+
+#~ msgid ""
+#~ "Arnebia paid out at shops and for fares: {n} (a bought item is an expense once it is used up)"
+#~ msgstr ""
+#~ "Dükkanlarda ve yol ücretlerinde ödenen arnebia: {n} (satın alınan eşya, tükenince gider sayılır)"
+
+#~ msgid ""
+#~ "Arnebia spent on items used up (from the stored prices; bought items are not counted here):"
+#~ msgstr ""
+#~ "Tükenen eşyalara harcanan arnebia (kayıtlı fiyatlardan; satın alınan eşyalar burada sayılmaz):"
+
+#~ msgid "At the shops' fixed prices:"
+#~ msgstr "Dükkanların sabit fiyatlarıyla:"
 
 #~ msgid "Couldn't assign {binding} to {key}."
 #~ msgstr "{binding}, {key} tuşuna atanamadı."
@@ -12465,6 +12553,9 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ msgid "No browser opened. The Telegram group is at {link}"
 #~ msgstr "Tarayıcı açılmadı. Telegram grubu: {link}"
 
+#~ msgid "No price stored, not counted: {list}"
+#~ msgstr "Kayıtlı fiyatı yok, sayılmadı: {list}"
+
 #~ msgid ""
 #~ "Pause the card while a&way from the monsters: town trips, the walk back after a death, the end of farming (each pause costs a minute of the card; never in a dungeon)"
 #~ msgstr ""
@@ -12482,6 +12573,9 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ "Saved bindings replace their game slots. Slots marked Leave unchanged keep their current bindings."
 #~ msgstr ""
 #~ "Kaydedilen atamalar oyundaki yuvalarının yerine geçer. Değiştirme olarak işaretli yuvalar şu anki atamalarını korur."
+
+#~ msgid "Shard prices change at the Shard Market, so these prices are estimated:"
+#~ msgstr "Parça fiyatları Parça pazarında değiştiği için bu fiyatlar tahminidir:"
 
 #~ msgid "Talk with other players and the developer in the Telegram group: {link}"
 #~ msgstr "Telegram grubunda diğer oyuncular ve geliştiriciyle konuş: {link}"
@@ -12507,6 +12601,12 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ "The update is being prepared: Uncle Farmer closes by itself in a moment."
 #~ msgstr "Güncelleme hazırlanıyor: Uncle Farmer birazdan kendiliğinden kapanacak."
 
+#~ msgid "Total arnebia spent on items used: {n}"
+#~ msgstr "Kullanılan eşyalara harcanan toplam arnebia: {n}"
+
+#~ msgid "Total expenses: {n} arnebia (items used up, at their stored prices)"
+#~ msgstr "Toplam gider: {n} arnebia (tükenen eşyalar, kayıtlı fiyatlarıyla)"
+
 #~ msgid ""
 #~ "Uncle Farmer {v} doesn't look for updates online. New versions come as a zip: unpack it over this folder."
 #~ msgstr ""
@@ -12530,6 +12630,9 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ msgid "Unpacking"
 #~ msgstr "Paket açılıyor"
 
+#~ msgid "about {price}"
+#~ msgstr "yaklaşık {price}"
+
 #~ msgid "demonized elites, left alone as the character settings say"
 #~ msgstr "şeytanlaşmış elitler, karakter ayarlarının dediği gibi dokunulmuyor"
 
@@ -12547,8 +12650,16 @@ msgstr "{w} x {h} kare, {n} çıkış."
 #~ msgid "shortcuts.txt line {n}: {where} isn't global or inapp."
 #~ msgstr "shortcuts.txt satır {n}: {where} global veya inapp değil."
 
+#~ msgid ""
+#~ "survey cities, survey all, survey everything, survey here, or survey <map>"
+#~ msgstr ""
+#~ "survey cities, survey all, survey everything, survey here ya da survey <harita>"
+
 #~ msgid "the game said nothing about {item} - look in the bag"
 #~ msgstr "oyun {item} için hiçbir şey demedi - çantaya bak"
 
 #~ msgid "{item} is missing from the bag."
 #~ msgstr "{item} çantada yok."
+
+#~ msgid "{item}: {n} used x {price} = {cost} arnebia"
+#~ msgstr "{item}: {n} kullanıldı x {price} = {cost} arnebia"

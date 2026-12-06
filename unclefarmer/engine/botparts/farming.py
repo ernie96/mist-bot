@@ -15,8 +15,8 @@ from typing import Any
 from ... import atlas, travel
 from ...settings import PK_MODES, TARGET_MODES
 from ...i18n import _
-from .. import (beasts, bosses, chesthunt, chests, corpses, dungeonhold, gearthrow, keyslots, pets, refusals, teamhunt,
-               teamlead, watchdog, xpcard)
+from .. import (beasts, bosses, chesthunt, chests, corpses, dungeonhold, gearthrow, keyslots, pets, refusals, restarts,
+               teamhunt, teamlead, watchdog, xpcard)
 from .base import (MOVE_SHOT_REACH, GameLost, LosingFight, Respawned, Stopped, WrongCharacter)
 from .parts import as_bot, EndPlace, Parts
 
@@ -511,6 +511,8 @@ class FarmingMixin(Parts):
         if gearthrow.between_fights(as_bot(self)):
             return True                # equipment picked up, of the rarities the player throws away
         self.modes_again()             # a mode the game didn't take, tried again
+        if restarts.look(as_bot(self)):
+            return True                # a new announcement of the server's was read (a restart to come?)
         xpcard.on_farm(as_bot(self))   # a paused experience card runs again, or a new one starts
         # no kill for a long while: another part of the map (a farm of only some names never stops for it)
         return watchdog.check(as_bot(self), map_id, area, hunting=bool(only))

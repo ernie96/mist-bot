@@ -11,9 +11,6 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 
-msgid " (estimated: it includes shards)"
-msgstr ""
-
 msgid " (locked here)"
 msgstr ""
 
@@ -26,10 +23,7 @@ msgstr ""
 msgid " ({rate} casts an hour)"
 msgstr ""
 
-msgid " - estimated: it includes shards"
-msgstr ""
-
-msgid " - {n} used up with no stored price, not counted"
+msgid " - {n} bought with no stored price, not counted"
 msgstr ""
 
 msgid "\"{keys}\": a shortcut needs a key besides Ctrl, Alt and Shift."
@@ -892,9 +886,6 @@ msgstr ""
 msgid "(a development build)"
 msgstr ""
 
-msgid "(and {n} more with no price then)"
-msgstr ""
-
 msgid "(no notes)"
 msgstr ""
 
@@ -1317,12 +1308,7 @@ msgstr ""
 msgid "Arnebia"
 msgstr ""
 
-msgid ""
-"Arnebia paid out at shops and for fares: {n} (a bought item is an expense once it is used up)"
-msgstr ""
-
-msgid ""
-"Arnebia spent on items used up (from the stored prices; bought items are not counted here):"
+msgid "Arnebia paid out while farming, fares included: {n}"
 msgstr ""
 
 msgid "Arnebia the payer always &keeps:"
@@ -1357,9 +1343,6 @@ msgid "At a place I choose"
 msgstr ""
 
 msgid "At the &end of the chain:"
-msgstr ""
-
-msgid "At the shops' fixed prices:"
 msgstr ""
 
 msgid "Attack keys: enter keys separated by spaces, for example: j y . h"
@@ -3779,9 +3762,6 @@ msgstr ""
 msgid "No plans yet. Press New plan to make one."
 msgstr ""
 
-msgid "No price stored, not counted: {list}"
-msgstr ""
-
 msgid "No release of Uncle Farmer can be seen on GitHub yet."
 msgstr ""
 
@@ -4827,9 +4807,6 @@ msgid ""
 msgstr ""
 
 msgid "Shard Market price when last seen: {price} arnebia"
-msgstr ""
-
-msgid "Shard prices change at the Shard Market, so these prices are estimated:"
 msgstr ""
 
 msgid "Shards"
@@ -5894,6 +5871,10 @@ msgstr ""
 msgid "This character only"
 msgstr ""
 
+msgid ""
+"This conversation with {name} is on server {server}, not the one this game is on now: the same id is another player here."
+msgstr ""
+
 msgid "This copy"
 msgstr ""
 
@@ -6055,10 +6036,7 @@ msgstr ""
 msgid "Total"
 msgstr ""
 
-msgid "Total arnebia spent on items used: {n}"
-msgstr ""
-
-msgid "Total expenses: {n} arnebia (items used up, at their stored prices)"
+msgid "Total expenses: {n} arnebia (bought at the shops)"
 msgstr ""
 
 msgid "Travel"
@@ -6609,6 +6587,9 @@ msgstr ""
 msgid "a death now costs less than {n} experience - stopped"
 msgstr ""
 
+msgid "a login by hand is under way"
+msgstr ""
+
 msgid "a monster"
 msgstr ""
 
@@ -6648,6 +6629,9 @@ msgstr ""
 msgid "a talent reset costs {cost} arnebia, there is {have} - nothing changed"
 msgstr ""
 
+msgid "a text box is open in the game"
+msgstr ""
+
 msgid ""
 "a text box is open in the game (chat?) - the game ignores keys until you close it with Escape"
 msgstr ""
@@ -6657,9 +6641,6 @@ msgid ""
 msgstr ""
 
 msgid "about to be killed by someone else"
-msgstr ""
-
-msgid "about {price}"
 msgstr ""
 
 msgid "accepted into the team: {names}"
@@ -6721,6 +6702,9 @@ msgstr ""
 
 msgid ""
 "already on {map}, where this run farms first - the Before farming list is skipped"
+msgstr ""
+
+msgid "an announcement about the server wasn't understood: {line}"
 msgstr ""
 
 msgid "another character came in"
@@ -7331,6 +7315,10 @@ msgstr ""
 
 msgid ""
 "couldn't read the equipment in the bag before farming: none of it is thrown away for now"
+msgstr ""
+
+msgid ""
+"couldn't read the server's announcements (the notices menu): looking again at the next one"
 msgstr ""
 
 msgid "couldn't read the storehouse's list: only the bag counts"
@@ -8355,6 +8343,10 @@ msgstr ""
 msgid "no empty skill key for {skills}, so the bot can't use them"
 msgstr ""
 
+msgid ""
+"no experience card started: the server restarts at {time}, which wipes it"
+msgstr ""
+
 msgid "no farming map fits level {level}"
 msgstr ""
 
@@ -8451,6 +8443,9 @@ msgid "no room with a free place for this level"
 msgstr ""
 
 msgid "no runs yet"
+msgstr ""
+
+msgid "no saved account"
 msgstr ""
 
 msgid "no search yet"
@@ -9424,7 +9419,7 @@ msgid "supplies for the dungeon: {what}"
 msgstr ""
 
 msgid ""
-"survey cities, survey all, survey everything, survey here, or survey <map>"
+"survey cities, survey all, survey everything, survey here, or survey <map>, each with brief after it or not"
 msgstr ""
 
 msgid "survey finished"
@@ -10006,6 +10001,9 @@ msgid ""
 "the game has only {left} MB of memory left - it may freeze soon; restart it when you can"
 msgstr ""
 
+msgid "the game is connecting again by itself"
+msgstr ""
+
 msgid ""
 "the game is running an older Uncle Farmer agent - restart Mist World so it loads the new one"
 msgstr ""
@@ -10061,6 +10059,9 @@ msgid ""
 msgstr ""
 
 msgid "the game says {item} isn't for the payer's class"
+msgstr ""
+
+msgid "the game says: {line}"
 msgstr ""
 
 msgid "the game seems frozen: nothing in it has moved - it is opened again"
@@ -10370,10 +10371,60 @@ msgstr ""
 msgid "the script is too long (over {max} characters)"
 msgstr ""
 
+msgid "the server answers again: going on"
+msgstr ""
+
+msgid "the server answers nothing, and the game couldn't be logged out: {why}"
+msgstr ""
+
+msgid "the server didn't come back in {n} hours"
+msgstr ""
+
+msgid "the server didn't come back, and the day's farming is over"
+msgstr ""
+
+msgid "the server doesn't answer"
+msgstr ""
+
+msgid "the server doesn't answer: waiting for it to come back"
+msgstr ""
+
 msgid "the server ended the connection: {why}"
 msgstr ""
 
+msgid ""
+"the server has answered nothing for {n} seconds: logging out of the dead game"
+msgstr ""
+
+msgid "the server has sent nothing for {n} seconds"
+msgstr ""
+
+msgid "the server is back after {n} minutes: going on"
+msgstr ""
+
+msgid "the server is back, but logging in to it fails"
+msgstr ""
+
+msgid "the server is restarting, as announced: waiting for it to come back"
+msgstr ""
+
 msgid "the server refuses this PC"
+msgstr ""
+
+msgid "the server restarts at {time} (in {left}): farming until then"
+msgstr ""
+
+msgid "the server restarts at {time} - not going into {cave} now"
+msgstr ""
+
+msgid "the server sent nothing"
+msgstr ""
+
+msgid ""
+"the server was there after all: the bot won't log out for missing answers again in this run"
+msgstr ""
+
+msgid "the server's restart is cancelled, its announcement says"
 msgstr ""
 
 msgid "the setting menu didn't open"
@@ -10659,6 +10710,9 @@ msgstr ""
 msgid "tidying up after crafting failed: {why}"
 msgstr ""
 
+msgid "timed out waiting for character picker"
+msgstr ""
+
 msgid "to {name}"
 msgstr ""
 
@@ -10821,6 +10875,9 @@ msgid "wait_until: timeout= is from 1 to {most} seconds, not {value}"
 msgstr ""
 
 msgid "waiting for the game opened for {name} to start"
+msgstr ""
+
+msgid "waiting in the server's queue"
 msgstr ""
 
 msgid "walk to the enemy"
@@ -11219,9 +11276,6 @@ msgid ""
 msgstr ""
 
 msgid "{item}: {n} gold coins"
-msgstr ""
-
-msgid "{item}: {n} used x {price} = {cost} arnebia"
 msgstr ""
 
 msgid "{item}: {why}"
@@ -11657,6 +11711,9 @@ msgstr ""
 msgid "{n} made or received"
 msgstr ""
 
+msgid "{n} min"
+msgstr ""
+
 msgid "{n} minutes"
 msgstr ""
 
@@ -11721,6 +11778,9 @@ msgid "{n} {gem} went into the storehouse"
 msgstr ""
 
 msgid "{n} {item} (you had {have})"
+msgstr ""
+
+msgid "{n} {item} for {cost} arnebia"
 msgstr ""
 
 msgid "{n} {item} stay in the bag"

@@ -1034,6 +1034,7 @@ Here are the available forms:
     survey everything            every map you can walk out of, farming fields too (it can take days)
     survey <map>                 one map
     survey here                  the map you are on, even one you can't walk to (your gang's base, a dungeon)
+    survey <any of these> brief  only each NPC's first menu: much quicker, and nothing in a menu is pressed
 
 **What does a survey collect?**
 
@@ -1042,6 +1043,7 @@ A survey walks each map so every part of it comes into view. It records:
 - Every NPC, including the game's own description of it.
 - Every kind of monster, including its level.
 - Each NPC's menu and the information available through it.
+- With the newest agent, the game's own numbers for them: what the NPC looks like, the name the server gave it, and which service its menu belongs to.
 
 When reading menus, the bot only presses entries that show more information. It never selects an entry that buys, sells, takes, teleports, enters, or confirms.
 

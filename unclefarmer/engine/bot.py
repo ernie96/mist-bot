@@ -123,6 +123,7 @@ class Bot(ReadingMixin, KeysMixin, HealthMixin, WalkingMixin, BagMixin, TravelMi
         self.end_place = ("start",)       # where any end of the run goes: script end_at / the plan
         self.walk_left = None             # steps still to walk on this map, on a trip (None: not known)
         self.walk_target = None           # (map, cell) of the walk under way, for walk_left
+        self.player_here = False          # this run is the walking assistant's: the player is at the keyboard
         self.walk_only = False            # the walking assistant (go): Swift beast all the way, no fights
         # Travel and supplies: what a trip and a restock know, created here in one place (master plan,
         # Phase 5). Readers that still pass getattr a default must pass these same values
@@ -134,6 +135,7 @@ class Bot(ReadingMixin, KeysMixin, HealthMixin, WalkingMixin, BagMixin, TravelMi
         self.warned_poison = False        # said once that crossing it needs the talent
         self.ways_out = {}                # {map we couldn't plan out of: (where its way out led, cell)}
         self.rides_too_high = {}          # {transport id: the level it needs}: left out of plans this run
+        self.told_too_high = set[Any]()   # the rides above our level said so far this run
         self.restocking = False           # a restock trip is under way
         self.restock_looked = 0.0         # when the restock rules were last looked at while farming
         self.restock_town = None          # the one town (map) a restock trip does its errands in

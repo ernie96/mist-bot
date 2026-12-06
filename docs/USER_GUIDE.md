@@ -231,10 +231,27 @@ the same PC (the run ends there). If the server refuses the account itself (bann
 old, the PC's clock wrong), the run ends and says why, and the game isn't opened again.
 
 When only the connection dropped (your internet for a few minutes), the game isn't closed at once:
-Uncle Farmer logs back in inside the same game, again and again, for up to 5 minutes. Before each
-try the log says what the game shows, and after a failed one why it failed. A game that came back
-by itself while the run was ending is carried on in, not closed. A run never carries on as another
-character: if a different character is logged in, it stops.
+Uncle Farmer logs back in inside the same game, again and again. If the server answers but the
+login keeps failing for 5 minutes, the game is closed and opened again. Before each try the log says
+what the game shows, and after a failed one why it failed. A game that came back by itself while the
+run was ending is carried on in, not closed. A run never carries on as another character: if a
+different character is logged in, it stops.
+
+**When the server restarts.** The game announces a restart a day or so before, in the notices menu.
+The bot reads each new announcement between two fights and says the time ("the server restarts at
+06:00 (in 45 min): farming until then"), again 30 and 5 minutes before, and farms until then. In the
+last 30 minutes it starts no experience card (the restart wipes its bonus) and doesn't go into an
+experience dungeon.
+
+Once the server is away, announced or not, the bot says so and waits in the same game: a try every
+10 seconds for five minutes, every minute up to half an hour, then every five minutes, for six hours
+at most and never past the end of the farming day. "the server is back after 12 minutes: going on"
+means the run carries on where it was. A server that crashed can leave the character in a world
+where nothing works (no hit lands, no NPC answers): when the server has answered nothing for about a
+minute and a half (three and a half in a dungeon), the bot logs out with Switch account and waits the
+same way. Don't press Log in again and again meanwhile: the game hangs while it looks for the server
+and keeps every key for afterwards. The wait isn't counted in the run's results, but a farm's own
+time limit goes on. Stop and Pause work as usual.
 
 **When Uncle Farmer itself stopped under a run** (you closed it, an update restarted it, or the computer restarted), the next time it starts it shows the runs that didn't finish. They carry on where they were after 10 seconds; press **Carry on now** to start them at once, or **Don't carry on** (Escape) to forget them. A game is opened and logged in to when the character isn't in one, as a schedule does.
 
@@ -1242,23 +1259,20 @@ plan's time limit counts from the start, pauses included). With none of them set
 finished run shows its time used and 00:00 remaining. Both update while the window is open.
 
 It also shows the money: **Earnings so far** (arnebia picked up or got from selling, including the
-run's own Sell shards and Clean bag jobs), **Total expenses** (the items used up, at their stored
-prices, as listed further down) and **Net earnings** (the one less the other). A purchase is neither
-an earning nor an expense: a potion bought counts as an expense once it is drunk, and what was paid
-at shops and for fares is shown on its own line. Runs saved by older versions kept only the bag's
-net arnebia change, and their earnings are counted from that.
+run's own Sell shards and Clean bag jobs), **Total expenses** (what the bot bought at shops during the
+run, at the shops' fixed prices, including supplies the run bought by itself just before or after
+farming, but not a Restocking supplies started from the Tools menu) and **Net earnings** (the one
+less the other). Items used up or taken out of the storehouse cost nothing there, since they may
+have been made, given or won: Results lists how many were used, without a price. "Arnebia paid out
+while farming" is everything that left the bag on the farm, travel fares included; fares are not
+expenses. Results saved by earlier versions are shown the same way, from the purchases they
+recorded; runs saved by much older versions kept only the bag's net arnebia change, and their
+earnings are counted from that.
 
 Only farming counts there. Show can switch to the Gem Maker, Equipment Enhancer and chores instead:
 what each of them made, used and cost, kept apart because shards made into gems are not loot. Those
 jobs are kept apart inside a farming run too (chores before farming, `gem_maker` in a script).
 While a run is paused nothing is counted: what you kill or pick up by hand is yours, not the bot's.
-
-Arnebia spent on items used up: for each item used up (potions drunk, shards made into gems) its
-unit price, how many were used and what they cost, then the total. Shop items are at the shop's
-fixed price from the game data; shards are at the Shard Market price last read, which changes, so
-those are marked as estimates. What was bought is not counted as used. An item with no stored price
-is named and not counted. Each run keeps the prices it was costed at, so later price changes don't
-rewrite old results.
 
 It also shows the fight itself, from the game's own hit reports: damage given and received, hits
 and misses, critical hits and defence breaks (with the best and the last of each), the best normal
@@ -1381,8 +1395,16 @@ joined. Needs the agent that comes with this version: restart the game once afte
   the ones you typed in the game itself).
 - **Message:** Enter sends it to that person.
 - **New chat with:** type a name or the player's id and press Enter, or pick one from its list (Alt+Down
-  Arrow): the people you have talked with and the players in sight. A name works for anyone in sight
-  or anyone you have messaged with this session; an id works for anyone.
+  Arrow): the people you have talked with and the players in sight. A name works when the game has
+  shown it since it was opened (in sight, in a channel you receive, messaged with you, or in your
+  friends list once you opened that list, offline friends too); an id works for anyone.
+
+The game sends private messages by id. People shows the name the game has shown since it opened, or
+the one you typed; otherwise the last name Uncle Farmer saw for that id on that server, even in an
+earlier session, and the number when there is none. The names are kept in
+`profiles\_player_names.json`, on your PC only (ids, names and servers, never a message). They are
+only shown: a kept name never decides who a message goes to or who is trusted, since a player may
+have changed name. To forget them, close Uncle Farmer and delete the file.
 
 **Voice messages.** Both tabs have the same two buttons beside Send. A voice message shows as "voice
 message" in Messages; Play (Alt+Y), or Enter on it, plays it. Record voice (Alt+V) records from the

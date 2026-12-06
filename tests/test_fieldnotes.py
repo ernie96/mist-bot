@@ -118,7 +118,10 @@ def test_a_stuck_walk_names_the_last_cast_on_us(lines: list[dict[str, Any]]) -> 
     s.stuck(1001.25, "Hero", 5342, me(11, 12), (40, 50), 2, False)
     assert lines[-1] == {"kind": "stuck", "who": "Hero", "map": 5342, "ms": 1_001_250, "at": [11, 12],
                          "to": [40, 50], "n": 2, "fight": False,
-                         "struck_ago": 1.2, "struck_skill": "Pester", "struck_by": "Wraith"}
+                         "struck_ago": 1.2, "struck_skill": "Pester", "struck_by": "Wraith",
+                         "speed": None, "moves": None}                  # an agent before 85
+    s.stuck(1001.5, "Hero", 5342, {**me(11, 12), "speed": 0, "moves": 2}, (40, 50), 3, False)
+    assert lines[-1]["speed"] == 0 and lines[-1]["moves"] == 2
 
 
 def test_a_stuck_walk_with_nothing_on_us(lines: list[dict[str, Any]]) -> None:

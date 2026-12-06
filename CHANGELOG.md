@@ -19,6 +19,79 @@ first, then start them again. Taking back a character logged in from somewhere e
 - Upstream's new "Prepare a report for the developers" sits beside the fork's Telegram updates
   channel and Donate.
 
+**The bot learns more from the game, and asks the server nothing for it**
+
+- A piece of equipment lying on the ground in sight no longer makes the bot's whole reading of the
+  game fail.
+- Trips take your character's level into account from the start: the level was never read there, so a
+  ride above it was planned, tried and only then left out. The bot says which ride it leaves out.
+- A monster whose death the game tells by its short message counts as a kill too, and a death told
+  twice counts once.
+- Two different skills are pressed at least 0.15 s apart (0.12 s before, the game's own limit: one
+  pressed a touch early was reported to the server as too fast).
+- With the game in another language, what the game says to you is read as the server sent it.
+- For what comes next, the agent also gives: the name the server sent for a being when the language
+  pack shows another, players' class, team and name colour, what lies on the ground, how fast the game
+  would walk you, which NPC and service a menu belongs to, and the menus the game drops without a word.
+- The first login of a game is joined at once: the agent could miss the first second or two of it.
+- The voice sockets the game leaves open at each login are closed, as was meant: they were never
+  found, and stayed with their threads until the game closed.
+- Scripts: `survey` goes from each NPC to the nearest one left instead of by name, four to five times
+  less walking in a city, presses no entry that holds or explores something, and with `brief` after it
+  opens only each NPC's first menu.
+- Needs the new agent: let Uncle Farmer reinstall it and restart the game.
+
+**Private chats: names instead of numbers**
+
+- A conversation you began showed the other player's id when the game hadn't shown them yet. Everyone
+  who says something in a channel is known by name now, your friends too once you have opened the
+  game's friends list (offline ones as well), the name you typed to begin stays, and a number
+  turns into the name as soon as the game shows it.
+- Names are kept from one session to the next, on your PC only (profiles\_player_names.json: ids, names
+  and servers, never a message, never in a report). A kept name is only shown: it never decides who a
+  message goes to or who is trusted.
+- Another server's players are no longer taken for this one's after a switch in the same game.
+
+**Results: only what was bought is an expense**
+
+- Every potion drunk was an expense at the shop's price, though most are made, given, won in events or
+  exchanged for gang points: net earnings came out too low. Total expenses is now what the bot bought
+  at the shops during the run, with the supplies the run bought by itself before or after farming.
+- Items used up and items taken out of the storehouse are listed without a price, in farming and in the
+  other jobs.
+- Earlier results are shown the same way.
+
+**French: what was still in English**
+
+- The standard buttons (Cancel, Yes, No, Close...) are in French in the Windows version too.
+- Turret firing, stocking shards, team monster hunting and the rest added since: every string is
+  translated again.
+
+**Server restarts: known in advance, and waited out**
+
+- The bot reads the server's announcements (the notices menu) when a new one comes, between fights,
+  and says when the server restarts: once when it knows, then 30 and 5 minutes before. It farms until
+  the restart, but starts no experience card and goes into no experience dungeon in the last 30
+  minutes: the restart wipes a card's bonus and would end the day's only visit.
+- When the server goes away - an announced restart, a crash, or your own internet - it is waited for
+  in the same game: every 10 seconds for five minutes, every minute up to half an hour, then every
+  five, until the farming day ends, for six hours at most. Then the run goes on where it was, and the
+  time away isn't counted in its results. A run gave up after some ten minutes before.
+- A game opened again for a lost run waits for the server the same way, instead of using up the day's
+  three openings in a few minutes. A game the server calls too old is opened again, to update itself.
+- Before each try the bot sees whether anything answers at the server's address: the game leaves
+  dozens of sockets behind for every connection it can't make. A login that got nothing from the
+  server, or stands in its queue, no longer passes for the character being back.
+- A server that died with the connection still open is recognised too: the world stays on the screen
+  and nothing in it works. When it answers no request for a minute and a half (three and a half in a
+  dungeon), the bot uses the setting menu's Switch account, as you would, and waits for the server. A
+  farm went on for half an hour before, then stopped. While you log in by hand, the bot starts no
+  login of its own.
+- An announcement the bot doesn't understand is read out for you, and changes nothing.
+- What the game itself says in the chat about the server goes to the log, and a farm without kills
+  says when the server has gone silent.
+- Needs the new agent: let Uncle Farmer reinstall it and restart the game.
+
 **A character logged in from somewhere else is taken back**
 
 - When someone logs in to the account of a character that is farming, the game puts ours out. The bot

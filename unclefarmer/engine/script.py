@@ -52,7 +52,8 @@ One command per line; `#` starts a comment. Blocks end with `end`.
                                      (only prices the menu shows and sends alike; the rest stay)
     store_items                      put into the storehouse what is on the bag manager's storage
                                      list (keeping what each rule keeps) - nothing else
-    survey [cities|all|everything|here|<map>]   learn NPCs and their menus from the game itself (only looks)
+    survey [cities|all|everything|here|<map>] [brief]   learn NPCs and their menus from the game itself (only looks;
+                         brief: each NPC's first menu alone, nothing in it pressed)
     follow <player>                  stay with that player and help with their fights, until stopped
     come <player> [<map>]            walk up to that player (on their map, if it is given)
     buy <count> <item>               buy from the shop that sells it (walks there)
@@ -685,11 +686,15 @@ def _prep_talk(node: Node, rest: str, n: int):
 
 
 def _prep_survey(node: Node, rest: str, n: int):
-    w = rest.strip() or "cities"
+    w = rest.strip()
+    node.opts["brief"] = w.lower() == "brief" or w.lower().endswith(" brief")
+    if node.opts["brief"]:
+        w = w[:-len("brief")].strip()
+    w = w or "cities"
     if w not in ("cities", "all", "everything", "here"):
         mid = atlas.resolve(w)
         if mid is None:
-            raise ScriptError(n, _("survey cities, survey all, survey everything, survey here, or survey <map>"))
+            raise ScriptError(n, _("survey cities, survey all, survey everything, survey here, or survey <map>, each with brief after it or not"))
         w = [mid]
     node.opts["scope"] = w
 
@@ -1480,7 +1485,7 @@ class Runner:
             tell(answer)
 
     def _do_survey(self, node: Node, b: Bot, o: dict[str, Any]):
-        survey.survey(b, o["scope"])
+        survey.survey(b, o["scope"], brief=o["brief"])
 
     # The Tools menu's jobs (engine/activities.py): the same code triggers and schedules run
     def _do_activity(self, node: Node, b: Bot, o: dict[str, Any]):

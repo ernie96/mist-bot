@@ -503,7 +503,12 @@ class RemoteControl:
 
     def t_read_conversations(self, args: dict[str, Any]) -> Result:
         rows = self.feed(self.pid(args)).conversations()
-        return ", ".join(str(r.get("name")) for r in rows) or "No private conversations.", rows
+
+        def said(r: dict[str, Any]) -> str:
+            # a name from an earlier session may belong to someone else now: send to the id
+            tag = ", name from an earlier session: reply by id" if r.get("kept") else ""
+            return "%s (id %s%s)" % (r.get("name"), r.get("id") or "?", tag)
+        return ", ".join(said(r) for r in rows) or "No private conversations.", rows
 
     def t_get_messages_settings(self, args: dict[str, Any]) -> Result:
         cfg = messages.config()

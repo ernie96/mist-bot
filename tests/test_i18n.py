@@ -254,6 +254,15 @@ def test_roman_urdu_standard_buttons_are_translated() -> None:
     assert translation.gettext("&Save") == "&Mahfooz"
 
 
+@pytest.mark.parametrize("code", sorted(x[:-3] for x in os.listdir(paths.LANG) if x.endswith(".po")))
+def test_every_language_has_its_standard_buttons(code: str) -> None:
+    """The built app has no folder of wx's own catalogs: without ours, Cancel, Yes and No stay English."""
+    with open(os.path.join(paths.LANG, code, "LC_MESSAGES", "wxstd.mo"), "rb") as f:
+        translation = gettext.GNUTranslations(f)
+    for key in ("Cancel", "&Cancel", "&Yes", "&Close", "&Save"):
+        assert translation.gettext(key) != key, key
+
+
 def test_write_template_collects_strings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(paths, "LANG", str(tmp_path / "lang"))
     path, count = i18n.write_template()

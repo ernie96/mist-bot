@@ -26,7 +26,16 @@ final class Kicked {
     static void inbound(byte[] m) {
         code = m.length == 2 ? m[1] : 0;
         at = System.currentTimeMillis();
-        Log.info("the server ended the connection, reason " + code);
+        Log.info("the server ended the connection, reason " + (m.length == 2 ? String.valueOf(code) : text(m)));
+    }
+
+    /** The server's own words, when it gives some instead of a number (a restart's, it may be). */
+    static String text(byte[] m) {
+        try {
+            return "\"" + new String(m, 1, Math.min(m.length - 1, 300), "GBK").replaceAll("\\s+", " ").trim() + "\"";
+        } catch (java.io.UnsupportedEncodingException e) {
+            return (m.length - 1) + " bytes of text";
+        }
     }
 
     /** A new login, or a character in the game's world: what ended an earlier connection is over. */

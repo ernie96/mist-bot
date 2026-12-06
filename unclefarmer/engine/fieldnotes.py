@@ -6,7 +6,9 @@ Some monsters hold a character still for about 3 s and the game shows it nowhere
 the R key, nothing in the character's state, no text for the skill (Pester of ghosts, dark souls,
 Undead and Wraiths, Scare of the Jack-O'-Lantern, Sigh of Death of the Necro; spells still go,
 only walking stops). A walk that stops then looks stuck: the bot counts it and steps aside at
-random. With these two lines side by side, a player's log tells a stun from a real wall.
+random. With these two lines side by side, a player's log tells a stun from a real wall. Agent 85
+adds how fast the game would walk us then ("speed", 0: not at all) and what its walk is doing
+("moves"): whether a stun is told by a speed of 0 is what these lines are to show.
 
 The casts come from the attackers' read (fighting._read_attackers), which asks for the last 4 s
 every time: a cast is written once (by caster, time and skill)."""
@@ -109,6 +111,7 @@ class Struck:
             "kind": "stuck", "who": who, "map": map_id, "ms": int(now * 1000),
             "at": [at.get("x"), at.get("y")], "to": list(cell), "n": n, "fight": fighting,
             "struck_ago": ago, "struck_skill": skill, "struck_by": by,
+            "speed": at.get("speed"), "moves": at.get("moves"),
         })
 
     def forget(self) -> None:

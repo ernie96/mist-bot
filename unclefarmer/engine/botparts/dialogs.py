@@ -80,12 +80,13 @@ class DialogsMixin(Parts):
                                 why=why))
             self.sleep(0.25)
 
-    def note_dialog(self, d: dict[str, Any], why: str) -> None:
-        """Every dialog the bot meets goes to logs/dialogs.log: that's how menus get learned."""
+    def note_dialog(self, d: dict[str, Any], why: str, on_map: int | None = None) -> None:
+        """Every dialog the bot meets goes to logs/dialogs.log: that's how menus get learned. on_map: the
+        map it was on, for a caller that mustn't wait for the game to say it (its connection is lost)."""
         top = d.get("top")
         if not top:
             return
-        map_id = self.map_id()          # a lost agent must surface, not look like a write failure
+        map_id = self.map_id() if on_map is None else on_map      # a lost agent must surface, not look like a write failure
         lines = ["%s  %s  map %s  %s  row %s col %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
                                                          getattr(self, "character", "") or "?",
                                                          map_id, why, top["row"], top["col"])]

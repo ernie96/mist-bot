@@ -112,7 +112,7 @@ def _planner(b: Bot) -> Planner:
     me = b.me()
     rows = b.bag_rows()
     purse = travel.arnebia_in(rows)
-    rides, off = travel.ride_rules(b.p, int(me.get("level") or 0))
+    rides, off = travel.ride_rules(b.p, travel.own_level(me))
     spells = teleskill.options(b)        # a Mage or an Elf teleports: a far city may be near
 
     def plan(from_map: int, from_cell: tuple[float, float], to_map: int,
@@ -1955,8 +1955,6 @@ def update_shard_prices(b: Bot) -> int:
         b.log(_("couldn't save the shard prices: {err}", err=e), speak=True)
         return 0
     _note_shard_prices_read(b)
-    if changed:
-        stats.forget_prices()           # the results cost old records at the new prices from now on
     for name, old, new in changed:
         b.log(_("{shard}: {old} -> {new} arnebia", shard=name, old=old, new=new))
     b.log(_("shard prices: {changed} changed, {same} unchanged, {missing} not read",

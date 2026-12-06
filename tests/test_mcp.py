@@ -520,6 +520,19 @@ def test_the_arnebia_transfer_needs_confirm_to_start(piped: Callable[[Window], m
     assert "No arnebia transfer" in b.call("arnebia_transfer", {"action": "stop"})["text"]
 
 
+def test_conversations_say_the_id_and_a_name_kept_from_an_earlier_session(
+        piped: Callable[[Window], mcpserver.Bridge], tmp_path: Path) -> None:
+    """Upstream: a kept name only shows; the message goes by id. The answer says so."""
+    w = FullWindow(os.getpid(), "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    rows = [{"key": "a", "name": "Kim", "id": 2001, "server": "S1", "kept": True, "lines": []},
+            {"key": "b", "name": "Lee", "id": 2002, "server": "S1", "kept": False, "lines": []}]
+    w.chats[os.getpid()] = SimpleNamespace(unsupported=False, conversations=lambda: rows)
+    got = piped(w).call("read_conversations", {})
+    assert got["ok"] is True
+    assert got["text"] == "Kim (id 2001, name from an earlier session: reply by id), Lee (id 2002)"
+
+
 def test_buying_collection_items_needs_confirm(piped: Callable[[Window], mcpserver.Bridge]) -> None:
     w = Window(pid=os.getpid(), character="Simchar")
     w.s["mcp_control"] = True

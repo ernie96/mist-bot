@@ -290,7 +290,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           zip=$(ls dist/ci/UncleFarmer-*.zip)
-          uv run --locked python update_compat.py --new "$zip" --from master --from dev --from v1.1.0
+          # On the system drive: the updater installs on NTFS only, and the runners' work drive is ReFS.
+          uv run --locked python update_compat.py --new "$zip" --from master --from dev --from v1.1.0 \
+            --work "$SYSTEMDRIVE/update-compat"
 
       - name: Summary
         shell: bash
