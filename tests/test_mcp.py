@@ -113,7 +113,9 @@ def test_every_tool_has_its_handler_and_a_clean_schema() -> None:
         schema = t.schema()
         assert schema["type"] == "object"
         assert set(t.required) <= set(schema["properties"]), t.name
-        if t.kind == control.RISKY and "confirm" in t.properties and t.name not in ("run_tool", "voice_message", "market"):
+        assert schema["additionalProperties"] is False, t.name      # (upstream's MCP: no stray arguments)
+        if t.kind == control.RISKY and "confirm" in t.properties and t.name not in ("run_tool", "voice_message", "market",
+                                                                                     "run_script"):
             assert "confirm" in t.required, t.name
     assert len({t.name for t in control.TOOLS}) == len(control.TOOLS)
 
@@ -712,3 +714,168 @@ def test_log_out_for_waits_inside_a_run_and_log_back_in_now_ends_it(
     assert b.call("list_games", {})["data"][0]["logged_out_minutes_left"] == 12
     assert b.call("log_out_for", {"minutes": 5, "confirm": True})["ok"] is False        # already out
     assert b.call("log_back_in_now", {})["ok"] is True and bot.wait_cut.is_set()
+
+
+# ------------------------------------------------- what upstream's own MCP had (removed upstream, ported here)
+def test_arguments_are_checked_strictly(piped: Callable[[Window], mcpserver.Bridge]) -> None:
+    """A misspelled check_only must never turn a look into a purchase, and "false" is no boolean."""
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    typo = b.call("run_tool", {"tool": "gem_maker", "chek_only": True, "confirm": True})
+    assert typo["ok"] is False and "takes no chek_only" in typo["text"] and w.errands == []
+    assert b.call("run_tool", {"tool": "gem_maker", "check_only": "false"})["ok"] is False
+    assert b.call("read_log", {"limit": True})["ok"] is False                  # true is no number
+    assert b.call("run_tool", {"tool": "no_such_job"})["ok"] is False           # not in its enum
+    assert b.call("copy_character_settings", {"from": "x", "parts": ["nope"]})["ok"] is False
+    assert b.call("status", [1, 2])["ok"] is False  # pyright: ignore[reportArgumentType] - args is an object
+    assert b.call("run_tool", {"tool": "gem_maker", "check_only": True})["ok"] is True
+
+
+def test_a_script_that_spends_needs_confirm_and_runs_only_for_that_character(
+        piped: Callable[[Window], mcpserver.Bridge]) -> None:
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    no = b.call("run_script", {"text": "wait 1\nsell_shards\n"})
+    assert no["ok"] is False and "sell_shards" in no["text"] and w.errands == []
+    assert b.call("run_script", {"text": "wait 1\nsell_shards\n", "confirm": True})["ok"] is True
+    assert b.call("run_script", {"text": "wait 1"})["ok"] is True               # nothing spent: no confirm
+    assert w.expected[-2:] == ["Simchar", "Simchar"]
+
+
+def test_the_chain_moves_on_and_its_rows_are_set(piped: Callable[[Window], mcpserver.Bridge], tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer.engine import chain
+    monkeypatch.setattr(chain, "CHAIN_FILE", str(tmp_path / "chain.json"))
+    settings.save_profile("Simchar", {})              # a character with settings, as the window lists them
+    me = os.getpid()
+    w = ChainWindow(me, "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    nexts: list[int] = []
+    def chain_next(pid: int) -> str | None:
+        nexts.append(pid)
+        return "Moving on to the next character of the chain." if w.chain_state else None
+    w.chain_next = chain_next  # pyright: ignore[reportAttributeAccessIssue]
+    b = piped(w)
+    assert b.call("character_chain", {"action": "next"})["ok"] is False        # no chain going
+    no = b.call("character_chain", {"action": "set", "rows": [{"character": "Simchar", "do": "plan",
+                                                                "plan": "No such plan"}]})
+    assert no["ok"] is False and chain.load()[0] == []
+    ok = b.call("character_chain", {"action": "set", "end": "close",
+                                    "rows": [{"character": "Simchar", "do": "autopilot"}]})
+    assert ok["ok"] is True and chain.load() == ([chain.Row("Simchar", "autopilot")], "close")
+    twice = b.call("character_chain", {"action": "set", "rows": [{"character": "Simchar", "do": "autopilot"}] * 2})
+    assert twice["ok"] is False
+    w.start_chain(me)
+    assert b.call("character_chain", {"action": "next"})["ok"] is True and nexts == [me, me]
+    assert b.call("character_chain", {"action": "set",
+                                      "rows": [{"character": "Simchar", "do": "autopilot"}]})["ok"] is False
+
+
+def test_chat_lines_and_protected_settings_are_checked(piped: Callable[[Window], mcpserver.Bridge],
+                                                       tmp_path: Path) -> None:
+    w = FullWindow(os.getpid(), "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    b = piped(w)
+    long = b.call("send_chat", {"channel": "global", "text": "x" * 301, "confirm": True})
+    assert long["ok"] is False and "300" in long["text"]
+    assert b.call("send_private_message", {"to": "Kim", "text": "a\nb", "confirm": True})["ok"] is False
+    folder = b.call("set_app_settings", {"values": {"game_folder": r"C:\elsewhere"}})
+    assert folder["ok"] is False and "Only the player" in folder["text"]
+    account = b.call("set_character_settings", {"values": {"login_email": "x@example.com"}})
+    assert account["ok"] is False and "account" in account["text"]
+    for bad in ({"pm_replies": "sometimes"}, {"pm_max_replies": -1}, {"pm_commands": "yes"},
+                {"pm_delay": [5, 1]}, {"pm_trusted": [""]}):
+        assert b.call("set_messages_settings", {"values": bad})["ok"] is False, bad
+    assert b.call("set_messages_settings", {"values": {"pm_max_replies": 2, "pm_delay": [1, 3]}})["ok"] is True
+
+
+def test_follow_respawn_return_home_and_schedule_actions(piped: Callable[[Window], mcpserver.Bridge],
+                                                        tmp_path: Path) -> None:
+    import queue
+    me = os.getpid()
+    w = FullWindow(me, "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    starts: dict[int, tuple[int, int, int]] = {}
+    w.farm_start_for = starts.get  # pyright: ignore[reportAttributeAccessIssue]
+    w.scheduled_items = lambda: [("plan", "Wolves"), ("tool", "chores"), ("trigger", "before")]  # pyright: ignore[reportAttributeAccessIssue]
+    b = piped(w)
+    assert b.call("follow_respawn", {"method": "city"})["ok"] is False          # not following
+    follower = SimpleNamespace(follow_respawn=None, respawn_answer=None, respawn_asked=False)
+    w.runs[me] = SimpleNamespace(bot=follower, follows="Leader", title="Follow", walk=False)
+    assert b.call("follow_respawn", {"method": "city"})["ok"] is True and follower.follow_respawn == "city"
+    follower.respawn_asked = True
+    assert b.call("follow_respawn", {"method": "map"})["ok"] is True and follower.respawn_answer == "map"
+    assert b.call("follow_respawn", {"method": "ask"})["ok"] is True and follower.follow_respawn is None
+    del w.runs[me]
+    assert b.call("return_home", {})["ok"] is True and w.errands[-1][1] == "hearthstone\n"
+    starts[me] = (5361, 40, 50)
+    assert b.call("return_home", {})["ok"] is True and w.errands[-1][1] == "go 5361 at 40,50\n"
+    farmer = SimpleNamespace(start_place=(5361, 40, 50), requests=queue.Queue(), end_place=None)
+    w.runs[me] = SimpleNamespace(bot=farmer, walk=False, title="Wolves")
+    assert b.call("return_home", {})["ok"] is True
+    with pytest.raises(Exception) as ended:
+        farmer.requests.get_nowait()(farmer)          # the farm ends at its own start, asked for
+    assert getattr(ended.value, "asked", False) and farmer.end_place == ("place", 5361, [40, 50])
+    rows = b.call("list_schedule_actions", {})["data"]
+    assert {"type": "tool", "name": "chores"} in rows
+
+
+def test_shortcuts_are_read_and_changed_as_the_window_does(piped: Callable[[Window], mcpserver.Bridge],
+                                                          tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer import shortcuts
+    monkeypatch.setattr(shortcuts, "file_path", lambda: str(tmp_path / "shortcuts.txt"))
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    applied: list[Any] = []
+    w.shortcut_table = shortcuts.defaults()  # pyright: ignore[reportAttributeAccessIssue]
+    w.apply_shortcuts = applied.append  # pyright: ignore[reportAttributeAccessIssue]
+    b = piped(w)
+    rows = b.call("get_shortcuts", {})["data"]
+    taken = next(r for r in rows if r["keys"])
+    free = next(r for r in rows if r["action"] != taken["action"])
+    clash = b.call("set_shortcut", {"action": free["action"], "keys": taken["keys"]})
+    assert clash["ok"] is False and applied == []
+    assert b.call("set_shortcut", {"action": free["action"], "keys": "nonsense+key"})["ok"] is False
+    ok = b.call("set_shortcut", {"action": free["action"], "keys": "ctrl+shift+f11", "where": "inapp"})
+    assert ok["ok"] is True and applied and applied[-1][free["action"]].keys == "Ctrl+Shift+F11"
+    assert "Ctrl+Shift+F11" in (tmp_path / "shortcuts.txt").read_text(encoding="utf-8")
+
+
+def test_keyboard_profiles_are_saved_checked_and_deleted(piped: Callable[[Window], mcpserver.Bridge]) -> None:
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    bad = b.call("save_keyboard_profile", {"name": "Farm", "profile": {"skills": {"99": {"id": 5, "name": "X"}}}})
+    assert bad["ok"] is False                                                  # no slot 99
+    good = {"skills": {"1": {"id": 5, "name": "Fireball"}}, "phrases": {"2": "hello"}}
+    assert b.call("save_keyboard_profile", {"name": "Farm", "profile": good})["ok"] is True
+    assert "Farm" in settings.load_profile("Simchar")["keyboard_profiles"]
+    assert b.call("delete_keyboard_profile", {"name": "Farm"})["ok"] is False   # confirm
+    assert b.call("delete_keyboard_profile", {"name": "Farm", "confirm": True})["ok"] is True
+    assert "Farm" not in settings.load_profile("Simchar")["keyboard_profiles"]
+    assert b.call("delete_keyboard_profile", {"name": "Farm", "confirm": True})["ok"] is False
+
+
+def test_a_window_call_given_up_on_never_runs_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Upstream's MCP cancelled a queued call it stopped waiting for: the caller was told it failed."""
+    queued: list[Callable[[], None]] = []
+    monkeypatch.setattr(remote.wx, "CallAfter", queued.append)
+    monkeypatch.setattr(remote, "UI_WAIT", 0.05)
+    rc = remote.RemoteControl(Window())  # pyright: ignore[reportArgumentType]
+    ran: list[int] = []
+    result: list[BaseException] = []
+    t = threading.Thread(target=lambda: _call_ui(rc, ran, result))
+    t.start()
+    t.join(5)
+    assert result and "nothing was done" in str(result[0])
+    queued[0]()                                       # the window's thread gets to it after all
+    assert ran == []
+
+
+def _call_ui(rc: remote.RemoteControl, ran: list[int], result: list[BaseException]) -> None:
+    try:
+        rc.ui(lambda: ran.append(1))
+    except remote.ToolError as e:
+        result.append(e)

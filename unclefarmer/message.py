@@ -35,7 +35,7 @@ def parse(text: str) -> tuple[int, str] | None:
 
 def fetch(timeout: float = TIMEOUT) -> tuple[int, str] | None:
     """The message on the web page, or None. A missing file is no message; any other failure is
-    written to update.log and is no message either."""
+    written to logs/updater/updater.log and is no message either."""
     req = urllib.request.Request(URL, headers={"User-Agent": "MistBot/" + __version__})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:

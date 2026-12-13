@@ -1336,6 +1336,9 @@ msgstr ""
 msgid "As much as is worth it:"
 msgstr ""
 
+msgid "Ask for HP, MP and the pet's vitals only at the start and in &combat"
+msgstr ""
+
 msgid "At a &clock time"
 msgstr ""
 
@@ -1662,6 +1665,9 @@ msgid "Check o&nly"
 msgstr ""
 
 msgid "Check the bag for restocking every (seconds):"
+msgstr ""
+
+msgid "Checking vitals"
 msgstr ""
 
 msgid "Chests opened: {n}"
@@ -2050,7 +2056,7 @@ msgstr ""
 msgid "Daily chores"
 msgstr ""
 
-msgid "Damage data: null (no hit data for this run)"
+msgid "Damage data: none (no hit data for this run)"
 msgstr ""
 
 msgid "Damage given: {dmg} ({hits} hits, {misses} misses)"
@@ -2066,6 +2072,9 @@ msgid "Death"
 msgstr ""
 
 msgid "Deaths before stopping:"
+msgstr ""
+
+msgid "Deaths: {n}"
 msgstr ""
 
 msgid "Default for &this one"
@@ -2160,6 +2169,15 @@ msgid "Drop time to save (minutes):"
 msgstr ""
 
 msgid "Drop time used after reaching safety (seconds):"
+msgstr ""
+
+msgid "Drop time used: {used}"
+msgstr ""
+
+msgid "Drop time used: {used} (the game gives {day} a day)"
+msgstr ""
+
+msgid "Drop time used: {used} ({n} of the runs don't say)"
 msgstr ""
 
 msgid "Drop time:"
@@ -2386,6 +2404,12 @@ msgid ""
 "Experience cards to keep running while farming (the strongest ticked one in the bag first)"
 msgstr ""
 
+msgid "Experience lost (deaths): {n}"
+msgstr ""
+
+msgid "Experience lost: {n}"
+msgstr ""
+
 msgid "Expert"
 msgstr ""
 
@@ -2414,6 +2438,9 @@ msgid "Farming plan"
 msgstr ""
 
 msgid "Farming spot"
+msgstr ""
+
+msgid "Farming time: {used}, {kills} kills, {deaths} deaths"
 msgstr ""
 
 msgid "Feed the pet a Rice Roll"
@@ -2571,7 +2598,7 @@ msgstr ""
 msgid "Gangs' production areas (a Lake, Mining Area or Herbal Garden)"
 msgstr ""
 
-msgid "Gangs, in &order (the bot goes to each in turn):"
+msgid "Gangs, in or&der (the bot goes to each in turn):"
 msgstr ""
 
 msgid "Gathe&ring"
@@ -2615,9 +2642,6 @@ msgid "Gem Breaker"
 msgstr ""
 
 msgid "Gem Maker"
-msgstr ""
-
-msgid "Gem Maker, Equipment Enhancer and chores"
 msgstr ""
 
 msgid "Gems"
@@ -2666,6 +2690,9 @@ msgid "Go through them once, then end"
 msgstr ""
 
 msgid "Go to a &cell on the map"
+msgstr ""
+
+msgid "Go to the &highest-level area first (the list's order otherwise)"
 msgstr ""
 
 msgid "Go to town with the hearthstone, heal and come back (while farming)"
@@ -3608,7 +3635,7 @@ msgstr ""
 msgid "NPCs"
 msgstr ""
 
-msgid "Names or &ids who may join (separated by commas):"
+msgid "Names or &ids who may join (separated by spaces or commas):"
 msgstr ""
 
 msgid "Nearby"
@@ -3660,9 +3687,6 @@ msgid "Next panel"
 msgstr ""
 
 msgid "No"
-msgstr ""
-
-msgid "No Gem Maker, Equipment Enhancer or chores runs."
 msgstr ""
 
 msgid "No bot is running."
@@ -3742,6 +3766,9 @@ msgid ""
 msgstr ""
 
 msgid "No other character has settings yet."
+msgstr ""
+
+msgid "No other jobs."
 msgstr ""
 
 msgid "No pet"
@@ -4005,6 +4032,10 @@ msgid "Other items"
 msgstr ""
 
 msgid "Other items picked up:"
+msgstr ""
+
+msgid ""
+"Other jobs (Gem Maker, selling, restocking, chores, runs that never farmed...)"
 msgstr ""
 
 msgid "Other programs"
@@ -4551,6 +4582,9 @@ msgid "Running {what}"
 msgstr ""
 
 msgid "Runs from source: it never updates itself (use git pull)."
+msgstr ""
+
+msgid "Runs that never farmed"
 msgstr ""
 
 msgid "Runs: {n}"
@@ -5977,6 +6011,13 @@ msgstr ""
 msgid "Time (HH:MM):"
 msgstr ""
 
+msgid "Time apart from jobs and pauses: {run}"
+msgstr ""
+
+msgid ""
+"Time apart from jobs and pauses: {run}, of which {other} trips and waits"
+msgstr ""
+
 msgid "Time between potions (seconds):"
 msgstr ""
 
@@ -5985,9 +6026,6 @@ msgid ""
 msgstr ""
 
 msgid "Time remaining: {left}"
-msgstr ""
-
-msgid "Time used: {used}, {kills} kills, {deaths} deaths"
 msgstr ""
 
 msgid "Time: hours go from 0 to 23 and minutes from 0 to 59"
@@ -6284,6 +6322,16 @@ msgid "Vitality is down to {n}, where you set gathering outside to stop"
 msgstr ""
 
 msgid "Vitality is used up for today"
+msgstr ""
+
+msgid "Vitality is used up for today - no gang's area"
+msgstr ""
+
+msgid "Vitality is used up for today - not setting out"
+msgstr ""
+
+msgid ""
+"Vitality {n}: not enough for the whole half hour in the gang's area (about {need})"
 msgstr ""
 
 msgid "Voice message sent to {where} in {n} parts."
@@ -6928,6 +6976,12 @@ msgstr ""
 msgid "built {n} times; {why}"
 msgstr ""
 
+msgid "buying"
+msgstr ""
+
+msgid "buying at the market"
+msgstr ""
+
 msgid "buying collection items"
 msgstr ""
 
@@ -7268,6 +7322,9 @@ msgstr ""
 msgid "couldn't leave the gang's area - waiting for its half hour to end"
 msgstr ""
 
+msgid "couldn't look for the {npc} all over the hall"
+msgstr ""
+
 msgid "couldn't message {name}: {why}"
 msgstr ""
 
@@ -7352,6 +7409,9 @@ msgid "couldn't set a phrase: {why}"
 msgstr ""
 
 msgid "couldn't set the mode to {mode} with the {key} key"
+msgstr ""
+
+msgid "couldn't start {skill} from the bag's Profession skills panel"
 msgstr ""
 
 msgid "couldn't stay on guard either: {err}"
@@ -7706,6 +7766,9 @@ msgid "gang donation"
 msgstr ""
 
 msgid "gang map"
+msgstr ""
+
+msgid "gangs' areas, highest level first: {gangs}"
 msgstr ""
 
 msgid "gathered at {place}"
@@ -8373,6 +8436,9 @@ msgid ""
 "no hearthstone on a key or in the bag - a fight that goes badly is fought on"
 msgstr ""
 
+msgid "no hit"
+msgstr ""
+
 msgid "no kill for {n} minutes"
 msgstr ""
 
@@ -8836,6 +8902,10 @@ msgstr ""
 msgid "only {names}"
 msgstr ""
 
+msgid ""
+"only {n} Vitality left: not paying {fee} arnebia for a few minutes in the gang's area"
+msgstr ""
+
 msgid "only {n} left (you asked for {want})"
 msgstr ""
 
@@ -9161,6 +9231,9 @@ msgstr ""
 msgid "sellers"
 msgstr ""
 
+msgid "selling"
+msgstr ""
+
 msgid "selling shards"
 msgstr ""
 
@@ -9320,6 +9393,13 @@ msgstr ""
 msgid "still dead - the after-farming list is left out"
 msgstr ""
 
+msgid "still in the gang's area after {n} minutes - leaving it"
+msgstr ""
+
+msgid ""
+"still in the gang's area after {n} minutes and its way out didn't take us"
+msgstr ""
+
 msgid ""
 "still in {map} after {h} hours - the game hasn't moved us out; leave it yourself"
 msgstr ""
@@ -9440,6 +9520,9 @@ msgstr ""
 msgid "takes out, breaks down and sells"
 msgstr ""
 
+msgid "taking from the storehouse"
+msgstr ""
+
 msgid "taking {pet} into the dungeons (Tools, Dungeons)"
 msgstr ""
 
@@ -9513,6 +9596,9 @@ msgstr ""
 msgid "the Animal Shed has nothing to feed now"
 msgstr ""
 
+msgid "the Arnebia transfer"
+msgstr ""
+
 msgid "the Blacksmith didn't ask to confirm"
 msgstr ""
 
@@ -9570,6 +9656,9 @@ msgid ""
 "the Gang Entrance has no way into a gang's inner hall - is this character in a gang?"
 msgstr ""
 
+msgid "the Gang Entrance led to {now}, not the gang {gang}"
+msgstr ""
+
 msgid "the Gang Entrance led to {now}, not {was} - staying here"
 msgstr ""
 
@@ -9595,6 +9684,12 @@ msgid "the Gem Craftsman didn't list {gem}"
 msgstr ""
 
 msgid "the Gem Craftsman didn't list {item}"
+msgstr ""
+
+msgid "the Gem Craftsman didn't show how to make {crystal}"
+msgstr ""
+
+msgid "the Gem Craftsman didn't show what {crystal} needs"
 msgstr ""
 
 msgid "the Gem Craftsman is open; nothing was broken (check only)"
@@ -9976,9 +10071,6 @@ msgid ""
 "the game didn't show the 5000 contribution price, so nothing was confirmed"
 msgstr ""
 
-msgid "the game didn't start {skill} in the gang's area"
-msgstr ""
-
 msgid "the game didn't take the construction report"
 msgstr ""
 
@@ -10070,6 +10162,10 @@ msgstr ""
 msgid "the game seems frozen: nothing in it has moved - it is opened again"
 msgstr ""
 
+msgid ""
+"the game sends no cast report for {skills}, and its sounds can't be heard here (an older agent?): the bot can't tell when they are cast"
+msgstr ""
+
 msgid "the game shows: {shown}"
 msgstr ""
 
@@ -10129,6 +10225,9 @@ msgstr ""
 msgid "the gang has no {npc}"
 msgstr ""
 
+msgid "the gang has no {npc} (seen {day})"
+msgstr ""
+
 msgid "the gang's area costs {fee} arnebia, more than your limit of {max}"
 msgstr ""
 
@@ -10136,6 +10235,9 @@ msgid "the gang's area didn't let us in: {why}"
 msgstr ""
 
 msgid "the gang's area is under your {least}% saturation ({about})"
+msgstr ""
+
+msgid "the gang's area is under your {least}% saturation ({sat}%)"
 msgstr ""
 
 msgid "the gang's area we were in"
@@ -10386,6 +10488,9 @@ msgstr ""
 msgid "the server didn't come back, and the day's farming is over"
 msgstr ""
 
+msgid "the server didn't restart: {job} goes on"
+msgstr ""
+
 msgid "the server doesn't answer"
 msgstr ""
 
@@ -10408,6 +10513,9 @@ msgstr ""
 msgid "the server is back, but logging in to it fails"
 msgstr ""
 
+msgid "the server is back: {job} goes on"
+msgstr ""
+
 msgid "the server is restarting, as announced: waiting for it to come back"
 msgstr ""
 
@@ -10420,6 +10528,12 @@ msgstr ""
 msgid "the server restarts at {time} - not going into {cave} now"
 msgstr ""
 
+msgid "the server restarts at {time}: no trip to town until it is back"
+msgstr ""
+
+msgid "the server restarts at {time}: {job} waits until it is back"
+msgstr ""
+
 msgid "the server sent nothing"
 msgstr ""
 
@@ -10428,6 +10542,9 @@ msgid ""
 msgstr ""
 
 msgid "the server's restart is cancelled, its announcement says"
+msgstr ""
+
+msgid "the server's restart is cancelled, the game says"
 msgstr ""
 
 msgid "the setting menu didn't open"
@@ -10595,6 +10712,9 @@ msgid ""
 "the {npc} didn't take me for free - check that your VIP is still active. Paying the fares for the rest of this run"
 msgstr ""
 
+msgid "the {npc} didn't take us out - asking once more"
+msgstr ""
+
 msgid "the {npc} has no Fire entry"
 msgstr ""
 
@@ -10757,6 +10877,9 @@ msgstr ""
 msgid "travel to {map} didn't arrive"
 msgstr ""
 
+msgid "tried again: {names} (written off as the server went away)"
+msgstr ""
+
 msgid "trying the {npc} once more"
 msgstr ""
 
@@ -10894,6 +11017,9 @@ msgid "walking on to {cell}"
 msgstr ""
 
 msgid "walking out of the safe zone to cast {skill}"
+msgstr ""
+
+msgid "walking out of the safe zone to heal with {skill}"
 msgstr ""
 
 msgid "walking to monsters"
@@ -11074,7 +11200,13 @@ msgstr ""
 msgid "{boss} (a boss) is {n} steps away - keeping {keep} steps from it"
 msgstr ""
 
+msgid "{boss} (a boss) is {n} steps away - leaving the fight with {name}"
+msgstr ""
+
 msgid "{boss} (a boss) keeps coming back - leaving for {map} for {n} s"
+msgstr ""
+
+msgid "{boss} (a boss) killed us on {map} - waiting {n} s before going back"
 msgstr ""
 
 msgid "{buffer} ({n} new)"
@@ -11194,6 +11326,9 @@ msgid "{gang}, highland {n}"
 msgstr ""
 
 msgid "{gang}: already today ({note})"
+msgstr ""
+
+msgid "{gang}: the area we were in"
 msgstr ""
 
 msgid "{gang}: {about}"
@@ -11344,6 +11479,9 @@ msgstr ""
 msgid "{map}: leaving through the Action menu"
 msgstr ""
 
+msgid "{map}: leaving through the {npc}"
+msgstr ""
+
 msgid "{map}: taking the {npc} to {dest}"
 msgstr ""
 
@@ -11391,6 +11529,9 @@ msgid "{name} (fusion beast)"
 msgstr ""
 
 msgid "{name} (level {level})"
+msgstr ""
+
+msgid "{name} (never farmed)"
 msgstr ""
 
 msgid "{name} (pet)"
@@ -11690,6 +11831,9 @@ msgstr ""
 msgid "{n} experience"
 msgstr ""
 
+msgid "{n} experience lost"
+msgstr ""
+
 msgid "{n} failures in a row - stopping {item}"
 msgstr ""
 
@@ -11925,6 +12069,10 @@ msgid ""
 msgstr ""
 
 msgid "{skill} doesn't list {place} for this character"
+msgstr ""
+
+msgid ""
+"{skill} doesn't start in the gang's area - trying again every {n} seconds until its half hour ends"
 msgstr ""
 
 msgid "{skill} for a long walk"

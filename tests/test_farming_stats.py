@@ -2,9 +2,9 @@
 # White-box tests: they check stats._clock, the hours:minutes formatter, directly.
 """A farming run's time and money as the Results window shows them while it runs and after.
 
-Time used is farming time (no pause, no job on the way); Time remaining counts down to the
-earliest end known - the plan's time limit, its stop time, the daily stop - which are clock times,
-so a pause doesn't move them. Earnings are the arnebia that came in (picked up, sold, and the run's
+Farming time is the time on the maps farmed (no pause, no job on the way, no trip); Time remaining
+counts down to the earliest end known - the plan's time limit, its stop time, the daily stop, the
+drop time (test_results_time) - and the clock times among them don't move for a pause. Earnings are the arnebia that came in (picked up, sold, and the run's
 own selling jobs), expenses what the run bought at the shops, net earnings the one less the
 other; an item used up costs nothing (test_arnebia_spending)."""
 
@@ -44,13 +44,14 @@ def priced_tally(clock: Clock) -> stats.Tally:
 # ---------------------------------------------------------------- time used and time remaining
 def test_time_used_and_remaining_both_show_and_follow_the_run(clock: Clock) -> None:
     t = stats.Tally("Hero", "Wolves", clock=clock)
+    t.on_map(5361)
     t.deadline(clock.time() + 3600)                         # the plan's time limit: an hour from the start
     clock.advance(600)
     text = lines_of(t.result())
-    assert "Time used: 00:10, 0 kills, 0 deaths" in text and "Time remaining: 00:50" in text
+    assert "Farming time: 00:10, 0 kills, 0 deaths" in text and "Time remaining: 00:50" in text
     clock.advance(30)
     text = lines_of(t.result())                             # 49.5 minutes left: rounded up
-    assert "Time remaining: 00:50" in text and "Time used: 00:10, 0 kills, 0 deaths" in text
+    assert "Time remaining: 00:50" in text and "Farming time: 00:10, 0 kills, 0 deaths" in text
     clock.advance(60)
     assert "Time remaining: 00:49" in lines_of(t.result())
 
@@ -60,13 +61,14 @@ def test_a_pause_stops_time_used_but_not_the_clock_the_run_ends_by(clock: Clock)
     # pauses included): a pause doesn't move the end, so the time remaining keeps going down,
     # while the time used is farming time only. Neither starts again from zero.
     t = stats.Tally("Hero", "Wolves", clock=clock)
+    t.on_map(5361)
     t.deadline(clock.time() + 3600)
     clock.advance(600)
     t.pause(None)
     clock.advance(300)
     r = t.result()
     assert r["minutes"] == 10.0 and r["remaining_minutes"] == 45.0
-    assert "Time used: 00:10, 0 kills, 0 deaths" in lines_of(r) and "Time remaining: 00:45" in lines_of(r)
+    assert "Farming time: 00:10, 0 kills, 0 deaths" in lines_of(r) and "Time remaining: 00:45" in lines_of(r)
     t.resume(None)
     clock.advance(120)
     r = t.result()
@@ -79,16 +81,18 @@ def test_a_pause_stops_time_used_but_not_the_clock_the_run_ends_by(clock: Clock)
     clock.advance(60)
     r = t.result()
     assert r["minutes"] == 13.0 and r["remaining_minutes"] == 40.0 and r["paused_minutes"] == 6.0
+    assert r["farm_minutes"] == 13.0                         # neither the pauses nor the job are farming
 
 
 def test_a_finished_run_shows_its_time_used_and_nothing_remaining(clock: Clock) -> None:
     t = stats.Tally("Hero", "Wolves", clock=clock)
+    t.on_map(5361)
     t.deadline(clock.time() + 3600)
     clock.advance(1500)
     t.finish()
     clock.advance(900)                                       # read later: the same numbers
     text = lines_of(t.result())
-    assert "Time used: 00:25, 0 kills, 0 deaths" in text and "Time remaining: 00:00" in text
+    assert "Farming time: 00:25, 0 kills, 0 deaths" in text and "Time remaining: 00:00" in text
     assert t.result()["remaining_minutes"] == 0.0
 
 
@@ -120,7 +124,7 @@ def test_hours_and_minutes() -> None:
 
 def test_old_records_show_time_used_and_no_time_remaining() -> None:
     text = lines_of({"minutes": 125, "kills": 3, "deaths": 0})
-    assert "Time used: 02:05, 3 kills, 0 deaths" in text
+    assert "Farming time: 02:05, 3 kills, 0 deaths" in text
     assert not any(line.startswith("Time remaining") for line in text)
 
 
@@ -128,6 +132,8 @@ def test_a_saved_run_keeps_its_end_numbers(clock: Clock, monkeypatch: Any, tmp_p
     monkeypatch.setattr(stats, "RESULTS", str(tmp_path))
     b = Bot(bag(Arnebia=100), stats.Tally("Hero", "Wolves", clock=clock))
     b.tally.deadline(clock.time() + 3600)
+    b.mid = 5361                                             # farming there
+    b.tally.on_map(5361)
     clock.advance(900)
     b.rows = bag(Arnebia=400)
     b.tally.finish(as_parts(b))

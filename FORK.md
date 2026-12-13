@@ -33,6 +33,19 @@ control by other programs, so after each merge, before the release:
 `tests/test_mcp.py` fails by itself when a new job appears in `engine/triggers.TOOLS` without a
 `run_tool` entry.
 
+Upstream had an MCP server of its own for two days (its #318 and #323, 11 December 2026, taken out
+again in #331): an HTTP server on port 8765 with a token, through the `mcp` package. The fork kept
+its own (stdio, the named pipe, confirm=true for what spends or sends) and took over what upstream's
+did better in 1.0.18: arguments checked against each tool's schema (`control.check_args`: no
+unknown name, no "false" for a boolean), a call the window never got to is dropped instead of run
+late, chat lines at most 300 characters on one line, `game_folder` and `login_email` left to the
+player, the pm_ settings checked, `run_script` asking confirm for spending commands and starting only
+for the character it was meant for, and the tools it had that the fork lacked: `follow_respawn`,
+`return_home`, `list_schedule_actions`, `get_shortcuts`/`set_shortcut`, `save_keyboard_profile`/
+`delete_keyboard_profile`, `character_chain` next and set, `team` leader by `member_id`, and the
+Autopilot's daily schedule kept in step when its settings change. If upstream brings an MCP server
+back, compare it the same way before merging.
+
 `sync_upstream.py merge` commits nothing. It settles these by itself:
 
 - **Version** (`pyproject.toml`, `unclefarmer/__init__.py`, `uv.lock`): the fork's own numbers.

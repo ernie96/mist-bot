@@ -44,7 +44,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(updater.paths, "LOGS", str(app / "logs"))
     monkeypatch.setattr(updater, "UPDATE", str(app / "update"))
     monkeypatch.setattr(updater, "RESULT", str(app / "update" / "result.json"))
-    monkeypatch.setattr(updater, "LOG", str(app / "logs" / "update.log"))
+    monkeypatch.setattr(updater, "LOG", str(app / "logs" / "updater" / "updater.log"))
     return app
 
 
@@ -73,7 +73,7 @@ def key(home: Path, monkeypatch: pytest.MonkeyPatch) -> Ed25519PrivateKey:
 
 
 def update_log(home: Path) -> str:
-    path = home / "logs" / "update.log"
+    path = home / "logs" / "updater" / "updater.log"
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
@@ -666,7 +666,7 @@ def test_a_failed_or_cancelled_download_leaves_no_half_file(home: Path, monkeypa
     assert "download of b.zip cancelled" in text
 
 
-# ---------------------------------------------------------------- logs/update.log
+# ------------------------------------------------------- logs/updater/updater.log
 def test_update_lines_go_to_the_logs_folder_with_time_level_and_pid(home: Path) -> None:
     updater.log("hello", "WARNING")
     line = update_log(home).splitlines()[-1]
@@ -679,7 +679,7 @@ def test_the_logs_folder_is_made_when_missing(home: Path, tmp_path: Path, monkey
     gone = tmp_path / "fresh" / "logs"
     monkeypatch.setattr(updater.paths, "LOGS", str(gone))
     updater.log("first line")
-    assert "first line" in (gone / "update.log").read_text(encoding="utf-8")
+    assert "first line" in (gone / "updater" / "updater.log").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- the opener and token

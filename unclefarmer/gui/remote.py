@@ -41,6 +41,10 @@ CHECKABLE = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "b
 CHANNEL_NUMBERS = {"global": 0, "map": 1, "nearby": 2, "gang": 3, "team": 4, "international": 5,
                    "private_channel": 6}
 OFF_LIMITS = {"mcp_control", "mcp_raw_agent"}     # only the player changes who may control the bot
+# ... and, as upstream's MCP kept them out: where the game is started from (a program the bot runs)
+APP_OFF_LIMITS = OFF_LIMITS | {"game_folder"}
+CHARACTER_OFF_LIMITS = {"login_email"}            # the game account a character is logged in with
+PM_CHOICES = {"pm_replies": ("running", "always", "never"), "pm_speak": ("never", "trusted", "everyone")}
 
 
 class ToolError(Exception):
@@ -109,7 +113,12 @@ class RemoteControl:
         if tool is None:
             return {"ok": False, "text": "There is no tool called %s." % req["tool"]}
         raw_args = req.get("args")
+        if raw_args is not None and not jsonio.is_object(raw_args):
+            return {"ok": False, "text": "args is an object: {\"name\": value, ...}."}
         args: dict[str, Any] = raw_args if jsonio.is_object(raw_args) else {}
+        wrong = control.check_args(tool, args)
+        if wrong:
+            return {"ok": False, "text": wrong}
         if tool.kind == control.RISKY and "confirm" in tool.properties and args.get("confirm") is not True \
                 and "confirm" in tool.required:
             return {"ok": False, "text": "%s needs confirm=true. Ask the player first." % tool.name}
@@ -133,8 +142,14 @@ class RemoteControl:
             return fn(*args)
         box: list[Any] = []
         done = threading.Event()
+        gate = threading.Lock()
+        state = {"late": False, "begun": False}
 
         def go() -> None:
+            with gate:                  # given up on: the caller was told it failed, so it never runs late
+                if state["late"]:
+                    return
+                state["begun"] = True
             try:
                 box.append((True, fn(*args)))
             except BaseException as e:
@@ -143,8 +158,16 @@ class RemoteControl:
                 done.set()
         wx.CallAfter(go)
         if not done.wait(UI_WAIT):
-            raise ToolError("Uncle Farmer's window didn't answer within %d s (a window of its own may be open "
-                            "and waiting for the player)." % UI_WAIT)
+            with gate:
+                state["late"] = not state["begun"]
+            if state["late"]:
+                raise ToolError("Uncle Farmer's window didn't answer within %d s (a window of its own may be open "
+                                "and waiting for the player); nothing was done." % UI_WAIT)
+            if not done.wait(UI_WAIT):  # it began just now: give it as long again
+                raise ToolError("It started but hasn't finished within %d s: read_log says how it goes."
+                                % (2 * UI_WAIT))
+        if not box:
+            raise ToolError("Uncle Farmer's window didn't answer.")
         ok, value = box[0]
         if not ok:
             raise value
@@ -599,14 +622,22 @@ class RemoteControl:
         """Run, Character chain: the saved rows, what is going, start on a game, stop."""
         from ..engine import chain
         action = str(args.get("action") or "status")
-        if action not in control.JOB_ACTIONS:
-            raise ToolError("action is status, start or stop.")
+        if action not in control.CHAIN_ACTIONS:
+            raise ToolError("action is status, start, stop, next or set.")
         if action == "start":
             pid = self.pid(args)
             return self.ui(self.w.start_chain, pid), {"pid": pid}
         if action == "stop":
             return ("Stopped the character chain." if self.ui(self.w.cancel_chain) else
                     "No character chain is going."), None
+        if action == "next":
+            pid = self.pid(args)
+            answer = self.ui(self.w.chain_next, pid)
+            if answer is None:
+                raise ToolError("No character of a chain is farming on game %d." % pid)
+            return answer, {"pid": pid}
+        if action == "set":
+            return self.set_chain(args)
         rows, end = chain.load()
         done = chain.done_today()
 
@@ -626,6 +657,37 @@ class RemoteControl:
         state = ("Going on game %d: %s, %s." % (now["pid"], now["character"] or "between two characters",
                                                 now["phase"] or "starting") if now else "Not going.")
         return "%d characters (%s); at the end: %s. %s" % (len(rows), names, end, state), data
+
+    def set_chain(self, args: dict[str, Any]) -> Result:
+        """character_chain action=set: the rows replaced, each checked as Run, Character chain's
+        window would (a known character, a saved plan), as upstream's set_daily_chain did."""
+        from ..engine import chain
+        raw = args.get("rows")
+        if not jsonio.is_array(raw) or not raw:
+            raise ToolError("set needs rows: [{\"character\": ..., \"do\": \"plan\" or \"autopilot\", \"plan\": ...}].")
+        if self.ui(lambda: getattr(self.w, "chain_state", None)) is not None:
+            raise ToolError("A character chain is going: stop it before changing its rows.")
+        rows: list[chain.Row] = []
+        for r in raw:
+            if not jsonio.is_object(r) or not isinstance(r.get("character"), str):
+                raise ToolError("Each row has a character.")
+            key = self.character({"character": r["character"]})
+            do = r.get("do")
+            if do == "plan":
+                rows.append(chain.Row(key, "plan", self.item(str(r.get("plan") or ""), "plan")[1]))
+            elif do == "autopilot":
+                rows.append(chain.Row(key, "autopilot"))
+            else:
+                raise ToolError("A row's do is plan or autopilot.")
+        if len({r.profile for r in rows}) != len(rows):
+            raise ToolError("A character is in the chain once.")
+        old_end = chain.load()[1]
+        end = str(args.get("end") or old_end)
+        chain.save(rows, end)
+        names = ", ".join(settings.profile_display(r.profile) for r in rows)
+        return "Saved the character chain: %s; at the end: %s." % (names, end), {
+            "rows": [{"character": settings.profile_display(r.profile), "do": r.do, "plan": r.plan} for r in rows],
+            "end": end}
 
     def t_arnebia_transfer(self, args: dict[str, Any]) -> Result:
         """Tools, Arnebia transfer: its settings and totals, start (spends: confirm), stop."""
@@ -720,7 +782,13 @@ class RemoteControl:
         if not text.endswith("\n"):
             text += "\n"
         title = str(args.get("title") or "script from another program")
-        self.errand(pid, text, title, walk=args.get("mode") == "errand")
+        risky = sorted({w for w in (line.split(None, 1)[0].lower() for line in text.splitlines() if line.strip())
+                        if w in control.RISKY_COMMANDS})
+        if risky and args.get("confirm") is not True:
+            raise ToolError("This script spends, sells, throws away or sends (%s): it needs confirm=true. Ask the "
+                            "player first." % ", ".join(risky))
+        name = self.ui(self.w.character, pid)
+        self.errand(pid, text, title, walk=args.get("mode") == "errand", expect=name or None)
         return "Started %s on game %d. read_log or wait_for_run follow it." % (title, pid), {"pid": pid}
 
     def t_run_tool(self, args: dict[str, Any]) -> Result:
@@ -886,6 +954,140 @@ class RemoteControl:
         bot.follow_buffs = bool(args.get("on"))
         return ("Buffs on." if bot.follow_buffs else "Buffs off."), None
 
+    def follower(self, pid: int) -> Any:
+        run = self.run_on(pid)
+        bot = getattr(run, "bot", None) if run else None
+        if not run or not getattr(run, "follows", None) or bot is None:
+            raise ToolError("Game %d isn't following anyone (follow_player first)." % pid)
+        return bot
+
+    def t_follow_respawn(self, args: dict[str, Any]) -> Result:
+        """As a trusted player's `respawn` message (messages.cmd_respawn)."""
+        pid = self.pid(args)
+        bot = self.follower(pid)
+        how = str(args["method"])
+        if how not in control.RESPAWNS:
+            raise ToolError("method is crystal, map, city or ask.")
+        if how == "ask":
+            bot.follow_respawn = None
+            return "It asks the leader after each death.", None
+        if getattr(bot, "respawn_asked", False):
+            bot.respawn_answer = how
+            return "Answered the respawn question: %s." % how, None
+        bot.follow_respawn = how
+        return "After a death it respawns: %s." % how, None
+
+    def t_return_home(self, args: dict[str, Any]) -> Result:
+        """As a trusted player's `home` message (messages.cmd_home): the farm's own start, the last
+        farm's start for an idle game, else the hearthstone."""
+        from ..engine.bot import Stopped
+        pid = self.pid(args)
+        run = self.run_on(pid)
+        bot = getattr(run, "bot", None) if run else None
+        if run is not None and bot is not None:
+            place = getattr(bot, "start_place", None) if not getattr(run, "walk", False) else None
+
+            def back(b: Any) -> None:
+                if place:
+                    b.end_place = ("place", place[0], [place[1], place[2]])
+                    done = Stopped("going back to where farming started, as the AI assistant asked")
+                elif b.go_home(tries=2):
+                    done = Stopped("went home as the AI assistant asked")
+                else:
+                    b.log("The hearthstone didn't work.", speak=True)
+                    return
+                done.asked = True          # asked for: not the end of farming (no closing the game)
+                raise done
+            bot.requests.put(back)
+            return ("Going back to where farming started." if place else "Going home with the hearthstone, "
+                    "at the run's next safe moment."), {"pid": pid}
+        place = self.ui(self.w.farm_start_for, pid)
+        if place:
+            self.errand(pid, "go %d at %d,%d\n" % (place[0], place[1], place[2]),
+                        "going back to where farming started", walk=True)
+            return "Walking back to where the last farm started.", {"pid": pid}
+        self.errand(pid, "hearthstone\n", "going home", walk=True)
+        return "Going home with the hearthstone.", {"pid": pid}
+
+    def t_list_schedule_actions(self, args: dict[str, Any]) -> Result:
+        items = self.ui(self.w.scheduled_items)
+        rows = [{"type": kind, "name": name} for kind, name in items]
+        return "%d things a schedule can run." % len(rows), rows
+
+    def t_get_shortcuts(self, args: dict[str, Any]) -> Result:
+        from .. import shortcuts
+        table: shortcuts.Table = self.ui(lambda: dict(self.w.shortcut_table))
+        rows = [{"action": a.id, "label": shortcuts.label(a), "keys": table[a.id].keys or "",
+                 "where": table[a.id].where} for a in shortcuts.ACTIONS]
+        return "%d actions, %d with keys." % (len(rows), sum(1 for r in rows if r["keys"])), rows
+
+    def t_set_shortcut(self, args: dict[str, Any]) -> Result:
+        """As File, Keyboard shortcuts: checked keys, no two actions on one, saved, in use at once."""
+        from .. import shortcuts
+        action = str(args["action"])
+        if action not in shortcuts.BY_ID:
+            raise ToolError("No action %s (get_shortcuts lists them)." % action)
+        try:
+            keys = shortcuts.canonical(str(args["keys"])) if str(args["keys"]).strip() else ""
+        except shortcuts.BadKeys as e:
+            raise ToolError(str(e)) from e
+        if keys in shortcuts.RESERVED:
+            raise ToolError("%s belongs to Windows' own editing keys." % keys)
+
+        def change() -> str:
+            table = {k: shortcuts.Shortcut(v.keys, v.where) for k, v in self.w.shortcut_table.items()}
+            where = str(args.get("where") or table[action].where)
+            if keys and where == shortcuts.EVERYWHERE:
+                try:
+                    shortcuts.hotkey(keys)
+                except shortcuts.BadKeys as e:
+                    raise ToolError(str(e)) from e
+            table[action] = shortcuts.Shortcut(keys, where)
+            clash = [pair for pair in shortcuts.clashes(table) if action in pair]
+            if clash:
+                other = clash[0][0] if clash[0][1] == action else clash[0][1]
+                raise ToolError("%s is already %s's." % (keys, shortcuts.label(shortcuts.BY_ID[other])))
+            try:
+                shortcuts.save(table)
+            except OSError as e:
+                raise ToolError("Couldn't save the shortcuts: %s" % e) from e
+            self.w.apply_shortcuts(table)
+            return where
+        where = self.ui(change)
+        return "%s: %s (%s)." % (shortcuts.label(shortcuts.BY_ID[action]), keys or "no keys", where), None
+
+    def keyboard_target(self, args: dict[str, Any]) -> tuple[str, dict[str, Any], str, str, str]:
+        from ..engine import keyboard
+        key = self.character(args)
+        p = settings.load_profile(key)
+        scope = str(args.get("scope") or "character")
+        try:
+            name = keyboard.profile_name(str(args["name"]))
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+        cls = keyboard.class_of(p)
+        if scope == "class" and not cls:
+            raise ToolError("The bot doesn't know this character's class yet: scan it first.")
+        return key, p, scope, name, cls
+
+    def t_save_keyboard_profile(self, args: dict[str, Any]) -> Result:
+        from ..engine import keyboard
+        key, _p, scope, name, cls = self.keyboard_target(args)
+        try:
+            layout = keyboard.Profile.model_validate(args["profile"]).model_dump(mode="json")
+            keyboard.store(key, scope, name, layout, cls)
+        except (ValidationError, ValueError) as e:
+            raise ToolError("Not saved: %s" % e) from e
+        return "Saved keyboard profile %s (%s)." % (name, scope), None
+
+    def t_delete_keyboard_profile(self, args: dict[str, Any]) -> Result:
+        from ..engine import keyboard
+        key, p, scope, name, cls = self.keyboard_target(args)
+        if not keyboard.saved_in(p, scope, name, cls):
+            raise ToolError("No keyboard profile %s is saved for %s." % (name, scope))
+        keyboard.store(key, scope, name, None, cls)
+        return "Deleted keyboard profile %s (%s)." % (name, scope), None
+
     def t_team(self, args: dict[str, Any]) -> Result:
         from ..engine import team
         pid = self.pid(args)
@@ -895,7 +1097,7 @@ class RemoteControl:
             raise ToolError("%s needs the player's name." % action)
         jobs: dict[str, Callable[[Any], Any]] = {
             "accept": lambda bot: team.accept_application(bot, player),
-            "leader": lambda bot: team.make_leader(bot, player),
+            "leader": lambda bot: team.make_leader(bot, player, member_id=args.get("member_id")),
             "leave": lambda bot: team.leave(bot)}
         if action not in jobs:
             raise ToolError("action is accept, leader or leave.")
@@ -1052,6 +1254,9 @@ class RemoteControl:
         values = args.get("values")
         if not jsonio.is_object(values) or not values:
             raise ToolError("values maps setting names to new values.")
+        banned = [k for k in values if k in CHARACTER_OFF_LIMITS]
+        if banned:
+            raise ToolError("Only the player changes %s (the game account), by logging in." % ", ".join(banned))
         key = self.character(args)
         current = settings.load_profile(key)
         unknown = [k for k in values if k not in settings.PROFILE_DEFAULTS and k not in current]
@@ -1064,14 +1269,43 @@ class RemoteControl:
         except ValidationError as e:
             raise ToolError("Not saved: %s" % e) from e
         settings.save_profile(key, merged)
-        return "Saved %d settings of %s. A run going reads them when it next starts." % (
-            len(values), settings.profile_display(key)), None
+        more = ""
+        if any(str(k).startswith("autopilot_") for k in values):
+            more = self.sync_autopilot(key, merged)
+        return "Saved %d settings of %s. A run going reads them when it next starts.%s" % (
+            len(values), settings.profile_display(key), more), None
+
+    def sync_autopilot(self, key: str, p: dict[str, Any]) -> str:
+        """The Autopilot's daily schedule kept in step with its choices, as its window's Save does
+        (upstream's set_autopilot did the same)."""
+        from ..engine import autopilot
+        from . import autopilot as window
+        from .mainparts.base import saved_item
+        display = settings.profile_display(key)
+        chosen = str(autopilot.choices(p)["plan"] or "")
+        try:
+            item = autopilot.item_for(p, display, window.plan_text(saved_item(chosen) if chosen else None))
+        except OSError as e:
+            return " The daily start couldn't be set: %s." % e
+
+        def sync() -> str:
+            sid = window.sync_schedule(self.w.scheduler, p, key, item, self.w.now())
+            self.w.fill_runs()          # a script of the day it wrote shows in the Plans tab
+            return sid
+        try:
+            sid = self.ui(sync)
+        except ValueError as e:
+            return " The daily start couldn't be set: %s." % e
+        if sid != str(p.get("autopilot_schedule") or ""):
+            p["autopilot_schedule"] = sid
+            settings.save_profile(key, p)
+        return " Daily start: %s." % ("schedule %s" % sid if sid else "none")
 
     def t_set_app_settings(self, args: dict[str, Any]) -> Result:
         values = args.get("values")
         if not jsonio.is_object(values) or not values:
             raise ToolError("values maps setting names to new values.")
-        banned = [k for k in values if k in OFF_LIMITS]
+        banned = [k for k in values if k in APP_OFF_LIMITS]
         if banned:
             raise ToolError("Only the player can change %s, in Uncle Farmer's Settings." % ", ".join(banned))
 
@@ -1192,7 +1426,7 @@ class RemoteControl:
             key = str(CHANNEL_NUMBERS[channel])
         else:
             raise ToolError("channel is one of: %s (or give a room)" % ", ".join(CHANNEL_NUMBERS))
-        text = str(args["text"])
+        text = self.chat_text(args)
         if args.get("reply_to"):
             from .. import chat_filters
             text = chat_filters.reply_text(str(args["reply_to"]), text)
@@ -1201,8 +1435,19 @@ class RemoteControl:
             raise ToolError(why)
         return "Sent.", None
 
+    @staticmethod
+    def chat_text(args: dict[str, Any]) -> str:
+        """A line to send, as upstream's MCP checked it: one line, no NUL, at most the game's length."""
+        text = str(args["text"])
+        if "\x00" in text or "\n" in text or "\r" in text:
+            raise ToolError("text is one line, without control characters.")
+        if len(text) > script.CHAT_MOST:
+            raise ToolError("text is at most %d characters (this is %d)." % (script.CHAT_MOST, len(text)))
+        return text
+
     def t_send_private_message(self, args: dict[str, Any]) -> Result:
         pid = self.pid(args)
+        self.chat_text(args)
         f = self.feed(pid)
         who = str(args["to"]).strip()
         to = f.id_of(who)
@@ -1294,6 +1539,9 @@ class RemoteControl:
         bad = [k for k in values if k not in messages.DEFAULTS]
         if bad:
             raise ToolError("Not private-message settings: %s." % ", ".join(bad))
+        wrong = [k for k, v in values.items() if not self.pm_value_fits(k, v)]
+        if wrong:
+            raise ToolError("Wrong value for %s (get_messages_settings shows each one's kind)." % ", ".join(wrong))
         if jsonio.is_array(args.get("trusted")):
             values["pm_trusted"] = [str(x).strip() for x in args["trusted"] if str(x).strip()]
         if values:
@@ -1305,6 +1553,25 @@ class RemoteControl:
             if jsonio.is_array(args.get(key)):
                 messages.save_lines(path, [str(x) for x in args[key]])
         return "Saved.", None
+
+    @staticmethod
+    def pm_value_fits(key: str, value: Any) -> bool:
+        """A pm_ setting's new value is of its default's kind, one of its choices, and never below 0
+        (upstream's MCP checked them as strictly): a wrong one would change who may command the bot."""
+        default = messages.DEFAULTS[key]
+        if key in PM_CHOICES:
+            return value in PM_CHOICES[key]
+        if isinstance(default, bool):
+            return isinstance(value, bool)
+        if isinstance(default, int):
+            return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        if key == "pm_delay":
+            return (jsonio.is_array(value) and len(value) == 2
+                    and all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in value)
+                    and value[0] <= value[1])
+        if key == "pm_trusted":
+            return jsonio.is_array(value) and all(isinstance(x, str) and x.strip() for x in value)
+        return isinstance(value, type(default))
 
     def t_forget_answered(self, args: dict[str, Any]) -> Result:
         self.ui(self.w.forget_answered)

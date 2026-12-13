@@ -38,7 +38,7 @@ class UpdatesMixin(FrameParts):
     # ------------------------------------------------------------ the developer's message (message.py)
     def check_message(self) -> None:
         """At start, in the background: the message on the web page, shown if its number is higher
-        than the last one shown. Not tied to the update check setting; failures go to update.log."""
+        than the last one shown. Not tied to the update check setting; failures go to logs/updater/updater.log."""
         def look() -> None:
             found = message.fetch()
             if found is not None:
@@ -74,7 +74,7 @@ class UpdatesMixin(FrameParts):
 
     def update_tick(self) -> None:
         """The periodic check. Quiet: nothing is said when there is no new version or GitHub can't
-        be reached (update.log has it); a new version is offered as the start check offers it."""
+        be reached (logs/updater/updater.log has it); a new version is offered as the start check offers it."""
         if self.destroyed or self.updating or not updater.frozen() or not self.s.get("check_updates", True):
             return
         if self.update_waiting is not None:          # already found: no need to ask GitHub again

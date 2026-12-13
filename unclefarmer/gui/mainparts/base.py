@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import sys
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar, TypeVarTuple
@@ -50,6 +51,49 @@ def foreground_pid() -> int | None:
     pid = ctypes.c_ulong()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value or None
+
+
+def foreground_window() -> tuple[int, int] | None:
+    """(hwnd, pid) of the visible, non-minimized foreground window, or None."""
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return None
+    pid = ctypes.c_ulong()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return (int(hwnd), int(pid.value)) if pid.value else None
+
+
+def _process_stamp(handle: int) -> int:
+    """When the process started (GetProcessTimes' creation time). Upstream keeps this in its
+    update_recovery module, which this fork leaves out with the rest of upstream's updater."""
+    kernel: Any = ctypes.windll.kernel32
+    fields = [ctypes.c_ulonglong() for _ in range(4)]
+    kernel.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+    if not kernel.GetProcessTimes(handle, *(ctypes.byref(f) for f in fields)):
+        raise ctypes.WinError()
+    return fields[0].value
+
+
+def process_instance(pid: int) -> int | None:
+    """Creation timestamp for live process pid (distinguishes PID reuse), or None."""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    kernel: Any = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x101000, False, pid)   # QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if not handle:
+        return None
+    try:
+        code = ctypes.c_ulong()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
+            return None
+        return _process_stamp(handle)
+    except (OSError, ValueError):
+        return None
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def saved_item(saved: str) -> Item:
@@ -96,6 +140,7 @@ class FrameParts(wx.Frame):
     chats: "dict[int, chat.Feed]"
     chat_windows: "dict[int, ChatFrame]"
     games: list[Game]
+    game_instances: dict[int, int | None]
     killing_games: set[int]
     unavailable_agents: dict[int, tuple[int, str]]  # agent records which did not answer the last refresh
     unavailable_checked: float = 0.0                 # when they were last tried (clock time)

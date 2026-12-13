@@ -17,7 +17,7 @@ import os
 import secrets
 from dataclasses import dataclass, field
 from multiprocessing.connection import Connection
-from typing import Any
+from typing import Any, cast
 
 from . import paths
 
@@ -77,7 +77,7 @@ class Tool:
     kind: str = READ            # READ: only looks; ACT: changes something; RISKY: spends, throws away, sends or closes
 
     def schema(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"type": "object", "properties": self.properties}
+        out: dict[str, Any] = {"type": "object", "properties": self.properties, "additionalProperties": False}
         if self.required:
             out["required"] = list(self.required)
         return out
@@ -85,6 +85,38 @@ class Tool:
     def annotations(self) -> dict[str, Any]:
         return {"readOnlyHint": self.kind == READ, "destructiveHint": self.kind == RISKY,
                 "openWorldHint": False}
+
+
+_TYPES: dict[str, tuple[type, ...]] = {"string": (str,), "integer": (int,), "number": (int, float),
+                                       "boolean": (bool,), "object": (dict,), "array": (list,)}
+
+
+def _fits(value: Any, spec: dict[str, Any]) -> bool:
+    """value against one property's schema: its type (true is no number and "false" no boolean, as
+    upstream's strict MCP checked), its enum, and an array's items."""
+    kinds = spec.get("type")
+    names: list[str] = [kinds] if isinstance(kinds, str) else list(cast("list[str]", kinds or []))
+    if names and not any(isinstance(value, _TYPES.get(n, object)) and not (isinstance(value, bool) and n != "boolean")
+                         for n in names):
+        return False
+    if "enum" in spec and value not in spec["enum"]:
+        return False
+    items = spec.get("items")
+    return not (isinstance(value, list) and isinstance(items, dict)
+                and not all(_fits(v, cast("dict[str, Any]", items)) for v in cast("list[Any]", value)))
+
+
+def check_args(tool: Tool, args: dict[str, Any]) -> str | None:
+    """What is wrong with a call's arguments, or None: a name the tool doesn't take (a misspelled
+    check_only must never turn a look into a purchase) or a value of the wrong type."""
+    unknown = sorted(k for k in args if k not in tool.properties)
+    if unknown:
+        return "%s takes no %s. Its arguments: %s." % (tool.name, ", ".join(unknown),
+                                                       ", ".join(tool.properties) or "none")
+    wrong = [k for k, v in args.items() if v is not None and not _fits(v, tool.properties[k])]
+    if wrong:
+        return "%s: wrong value for %s (see the tool's schema)." % (tool.name, ", ".join(wrong))
+    return None
 
 
 def _s(description: str, **more: Any) -> dict[str, Any]:
@@ -111,6 +143,16 @@ MARKET_ACTIONS = ("scan", "search", "seller", "buy")
 PERIODS = ("run", "today", "yesterday", "day", "week", "month", "all")
 COPY_PARTS = ("before", "after", "fighting", "team", "throw", "sell", "store", "keep", "supplies", "full")
 JOB_ACTIONS = ("status", "start", "stop")      # character_chain and arnebia_transfer
+CHAIN_ACTIONS = (*JOB_ACTIONS, "next", "set")  # character_chain's own
+CHAIN_ENDS = ("stay", "close")                 # engine/chain.py ENDS
+RESPAWNS = ("crystal", "map", "city", "ask")   # a follower's way back after a death (messages.cmd_respawn)
+SHORTCUT_PLACES = ("global", "games", "inapp")  # shortcuts.WHERE
+KEYBOARD_SCOPES = ("character", "class", "all")  # engine/keyboard.py SCOPES
+# script commands that spend, sell, throw away or send: run_script needs confirm=true for them
+RISKY_COMMANDS = frozenset(("buy", "sell", "market", "transfer", "chat", "say", "deposit", "withdraw", "use",
+                            "gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "gather", "dungeon",
+                            "lose_xp", "restock", "sell_collection", "sell_shards", "clean_bag", "buy_collection",
+                            "craft_equipment", "construction_scan"))
 MEM_PARTS = ("all", "state", "self", "bag", "slots", "skills", "equipment", "beasts", "pets", "modes", "ui",
              "entities")
 
@@ -194,9 +236,15 @@ TOOLS: tuple[Tool, ...] = (
     Tool("stop_all", "Stop every running bot.", kind=ACT),
     Tool("character_chain", "Run, Character chain: several characters farm one after the other in one game. "
                             "action=status (default) lists the saved rows, which are done today and what is "
-                            "going; start starts the saved chain on the game; stop ends it. The player sets the "
-                            "rows up in Uncle Farmer.",
-         {**GAME, "action": _s("status, start or stop.", enum=list(JOB_ACTIONS))}, kind=ACT),
+                            "going; start starts the saved chain on the game; stop ends it; next ends the "
+                            "running character's turn (done for today) and the next one comes, as a trusted "
+                            "player's `next` message does; set replaces the saved rows (rows, end).",
+         {**GAME, "action": _s("status, start, stop, next or set.", enum=list(CHAIN_ACTIONS)),
+          "rows": {"type": "array", "items": {"type": "object"},
+                   "description": "set: each {\"character\": profile or display name, \"do\": \"plan\" or "
+                                  "\"autopilot\", \"plan\": the plan's name when do=plan}, in order."},
+          "end": _s("set: at the end of the chain stay logged in on the last character, or close the game.",
+                    enum=list(CHAIN_ENDS))}, kind=ACT),
     Tool("arnebia_transfer", "Tools, Arnebia transfer: moves arnebia from a payer character to the main character "
                              "of the same account through enhanced equipment, losing some on the way. "
                              "action=status (default) gives its settings and totals; start (needs confirm) "
@@ -216,10 +264,12 @@ TOOLS: tuple[Tool, ...] = (
                             "Log back in now button does.", GAME, kind=ACT),
     Tool("run_script", "Run script text on a game now, without saving it. mode=job (default) runs it as the Tools "
                        "menu's jobs do: results kept, the end place and daily stop apply. mode=errand runs it as the "
-                       "walking assistant does: it stays where it ends. Read script_reference first. Commands in it "
-                       "can spend arnebia, sell, throw away or send messages: ask the player first when they do.",
+                       "walking assistant does: it stays where it ends. Read script_reference first. Text with a "
+                       "command that spends, sells, throws away or sends (buy, sell, market, transfer, chat, say, "
+                       "deposit, withdraw, use, and the jobs run_tool asks confirm for) needs confirm=true: ask the "
+                       "player first. It starts only while the character logged in now is still the one there.",
          {**GAME, "text": _s("The script."), "title": _s("A name for it in the log."),
-          "mode": _s("job or errand.", enum=["job", "errand"])}, ("text",), kind=RISKY),
+          "mode": _s("job or errand.", enum=["job", "errand"]), **CONFIRM}, ("text",), kind=RISKY),
     Tool("run_tool", "Run one of the bot's jobs on a game, as its Tools menu entry does, with the choices saved in "
                      "the character's settings (change them with set_character_settings first): gem_maker, "
                      "gem_breaker (breaks gems and crystals into shards: can't be undone), potion_maker (makes and "
@@ -281,7 +331,37 @@ TOOLS: tuple[Tool, ...] = (
     Tool("team", "Team actions in the game: accept a player's application to join our team, make a player the "
                  "team leader, or leave the team. Done between two steps of a run, or at once without one.",
          {**GAME, "action": _s("accept, leader or leave.", enum=["accept", "leader", "leave"]),
-          "player": _s("The player, for accept and leader.")}, ("action",), kind=ACT),
+          "player": _s("The player, for accept and leader."),
+          "member_id": _i("leader: the member's game id, when two members' names could be confused.")},
+         ("action",), kind=ACT),
+    Tool("follow_respawn", "While following: how the character comes back after a death, as a trusted player's "
+                           "`respawn` message says. crystal (Resurrection Crystals), map (on the map), city, or ask "
+                           "(ask the leader after each death). Answers a respawn question the bot is waiting on.",
+         {**GAME, "method": _s("crystal, map, city or ask.", enum=list(RESPAWNS))}, ("method",), kind=ACT),
+    Tool("return_home", "Back to where farming started, as a trusted player's `home` message does: a farm going "
+                        "ends there, an idle game walks to where its last farm started, and with neither known "
+                        "the hearthstone is used.", GAME, kind=ACT),
+    Tool("list_schedule_actions", "Everything a schedule (add_schedule) or start_plan can run: plans, scripts, "
+                                  "Tools jobs and the Before and After farming lists, each as type and name."),
+    Tool("get_shortcuts", "Uncle Farmer's keyboard shortcuts: every action's id, menu label, keys and where they "
+                          "work (global: everywhere, even in the game; games: in Uncle Farmer and the games; "
+                          "inapp: only in Uncle Farmer)."),
+    Tool("set_shortcut", "Change one action's keys (as File, Keyboard shortcuts does): keys such as Ctrl+Shift+F5, "
+                         "or \"\" for none. Keys another action has are refused.",
+         {"action": _s("The action's id (get_shortcuts)."), "keys": _s("The keys, or \"\" for none."),
+          "where": _s("global, games or inapp (left out: as it is).", enum=list(SHORTCUT_PLACES))},
+         ("action", "keys"), kind=ACT),
+    Tool("save_keyboard_profile", "Save a Keyboard Manager profile (create or replace) for one character, every "
+                                  "character of its class, or every character, in the format keyboard_profiles "
+                                  "gives. Checked before saving.",
+         {"character": _s("Profile or display name."), **GAME, "name": _s("The profile's name."),
+          "scope": _s("character (default), class or all.", enum=list(KEYBOARD_SCOPES)),
+          "profile": {"type": "object", "description": "The profile's slots, as keyboard_profiles shows one."}},
+         ("name", "profile"), kind=ACT),
+    Tool("delete_keyboard_profile", "Delete a saved Keyboard Manager profile for good.",
+         {"character": _s("Profile or display name."), **GAME, "name": _s("The profile's name."),
+          "scope": _s("character (default), class or all.", enum=list(KEYBOARD_SCOPES)), **CONFIRM},
+         ("name", "confirm"), kind=RISKY),
     Tool("voice_message", "Voice messages: play one heard in chat (its voice name from read_chat), record from the "
                           "game's microphone, send the recording to team or gang (channel) or to a player (to), or "
                           "cancel the recording. Sending is as the player: ask first.",

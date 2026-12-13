@@ -11,8 +11,9 @@ Nothing is committed and nothing is pushed: look at what's left, finish it, run 
 Upstream's tags are never fetched (it has its own v1.0.1, not this fork's).
 
 The files settled here, and how (FORK.md says why):
-  - the version (pyproject.toml, unclefarmer/__init__.py, uv.lock): this fork's numbers
-  - requirements*.txt: exported again from the merged uv.lock
+  - the version (pyproject.toml, unclefarmer/__init__.py, uv.lock): this fork's numbers. Upstream's
+    own changes to pyproject.toml (a dependency added or dropped) are printed, to be carried over
+    by hand before uv.lock is made again with `uv lock`
   - lang/*.pot, lang/*.po, lang/*/LC_MESSAGES/*.mo: upstream's, then this fork's own translations
     put back where upstream's file has none, then rebuilt with `python -m unclefarmer --strings`
   - README.md and CONTRIBUTING.md: this fork's (upstream rewrites them in its own style; new facts
@@ -43,7 +44,7 @@ FORK_OWNED = ("unclefarmer/updater.py", "unclefarmer/gui/mainparts/updates.py", 
 FORK_DROPPED = re.compile(r"^(unclefarmer/update_recovery\.py|unclefarmer/native/bootstrap\.c|"
                           r"docs/UPDATER_[A-Z_]+\.md|tests/test_update(r)?_(recovery|hardening|reliability|compat|agent_running)\.py|"
                           r"update_compat\.py|tests/data/compat/.*)$")
-REGENERATED = re.compile(r"^(lang/.*\.(pot|po|mo)|requirements(-dev)?\.txt|uv\.lock)$")
+REGENERATED = re.compile(r"^(lang/.*\.(pot|po|mo)|uv\.lock)$")
 
 
 def git(*args: str, check: bool = True) -> str:
@@ -168,8 +169,11 @@ def merge(theirs: str) -> None:
         git("add", "--", path)
     if "uv.lock" in left or "pyproject.toml" in left:
         run("uv", "lock")
-    run("uv", "run", "python", "export_requirements.py")
-    git("add", "requirements.txt", "requirements-dev.txt", "uv.lock")
+        git("add", "uv.lock")
+    theirs_deps = git("diff", git("merge-base", "HEAD", theirs).strip(), theirs, "--", "pyproject.toml").strip()
+    if theirs_deps:
+        print("\nUpstream changed pyproject.toml (kept as this fork has it): carry over what applies, then\n"
+              "`uv lock`:\n" + theirs_deps)
     still = conflicted()
     if still:
         print("\nThe translations are rebuilt once the code merges: settle the files below, then run\n"

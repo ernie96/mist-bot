@@ -21,7 +21,7 @@ Updating goes in three steps:
 
 There is nothing to unpack: the exe carries everything (build_exe.py), so the player's own files
 beside it are never touched. update/ holds only the download, the result and busy.json (who is
-using it), and clean() empties it once nothing uses it. Every step goes to logs/update.log.
+using it), and clean() empties it once nothing uses it. Every step goes to logs/updater/updater.log.
 
 The releases are public, so no login is needed. UNCLEFARMER_GITHUB_TOKEN (a read-only token)
 still works for a private fork's releases; without one, a private repository has no update to offer.
@@ -36,6 +36,7 @@ import http.client
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import threading
@@ -46,6 +47,8 @@ import urllib.request
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import IO, Any, TypedDict, cast
+
+import certifi
 
 from . import __version__, applog, jsonio as json, paths
 
@@ -77,7 +80,7 @@ UPDATE = os.path.join(paths.APP, "update")
 RESULT = os.path.join(UPDATE, "result.json")
 BUSY = "busy.json"          # in UPDATE while a download uses it
 STALE_SECONDS = 6 * 3600    # a busy.json older than this is a leftover, whoever wrote it
-LOG = os.path.join(paths.LOGS, "update.log")
+LOG = os.path.join(paths.LOGS, applog.UPDATER_LOG)
 # never in a release: the player's own things (release.py checks)
 NEVER = {"profiles", "plans", "scripts", "logs", "messages", "results", "survey", "update", "settings.json",
          "schedules.json"}
@@ -136,7 +139,7 @@ def is_dev(version: str) -> bool:
 
 
 def log(text: str, level: str = "INFO") -> None:
-    """One line to logs/update.log (applog.update), never an error of its own."""
+    """One line to logs/updater/updater.log (applog.update), never an error of its own."""
     applog.update(text, level)
 
 
@@ -183,11 +186,23 @@ class _NoAuthElsewhere(urllib.request.HTTPRedirectHandler):
         return new
 
 
+def _tls_context() -> ssl.SSLContext:
+    """GitHub's certificate checked against certifi's bundled roots plus the ones Windows has (as
+    upstream's updater does): a PC whose own store lacks a root still gets its update."""
+    context = ssl.create_default_context(cafile=certifi.where())
+    try:
+        context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    except (OSError, ssl.SSLError):
+        pass
+    return context
+
+
 def _open(url: str, accept: str, timeout: float) -> http.client.HTTPResponse:
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "UncleFarmer/" + __version__})
     if _token():
         req.add_header("Authorization", "Bearer " + _token())
-    return urllib.request.build_opener(_NoAuthElsewhere).open(req, timeout=timeout)
+    https = urllib.request.HTTPSHandler(context=_tls_context())
+    return urllib.request.build_opener(https, _NoAuthElsewhere).open(req, timeout=timeout)
 
 
 def read_changelog(timeout: float = 10) -> str:
@@ -484,7 +499,7 @@ def _remove(path: str, staging: str, left: list[str]) -> None:
 
 
 def _move_old_log(staging: str, app: str) -> None:
-    """Older versions wrote update/update.log: it joins logs/update.log before the folder goes."""
+    """Older versions wrote update/update.log: it joins logs/updater/updater.log before the folder goes."""
     old = os.path.join(staging, "update.log")
     if not os.path.isfile(old) or _link(old):
         return
@@ -522,11 +537,11 @@ def _purge(staging: str, app: str, keep: tuple[str, ...]) -> list[str]:
 
 def clean(wait: float = 0.0) -> bool:
     """Empty the staging folder (update/) and remove it: old downloads, a half download, the
-    unpacked copy, the old update.log (moved to logs/ first). Never while a running process holds
+    unpacked copy, the old update.log (moved into logs/updater/updater.log first). Never while a running process holds
     it (busy): wait up to that many seconds for it to finish (the update copier is closing just
     as the updated app starts), else leave it for the next start. Only <app>/update itself is
     ever emptied. True when it is empty (but for a result still to be read); what couldn't go is
-    in logs/update.log."""
+    in logs/updater/updater.log."""
     staging, app = UPDATE, paths.APP
     if not os.path.exists(staging):
         return True

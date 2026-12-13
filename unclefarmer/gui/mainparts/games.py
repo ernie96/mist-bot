@@ -14,7 +14,7 @@ from ...i18n import _
 from ...link import AgentError, AgentLink, agents, character_in, games, server_name
 from .. import agentfix
 from ..common import error, first_selected, select_row
-from .base import SNAP_FRESH, FrameParts, Game, duration_text, out_of, profile_of, saved_item
+from .base import SNAP_FRESH, FrameParts, Game, duration_text, out_of, process_instance, profile_of, saved_item
 from typing import Any
 
 UNAVAILABLE_RETRY = 15.0   # seconds between quiet checks of an agent that didn't answer the last refresh
@@ -116,6 +116,7 @@ class GamesMixin(FrameParts):
         old = self.selected_pid()
         asked = self.clock.time()
         self.games = games()
+        self.game_instances = {g[0]: process_instance(g[0]) for g in self.games}
         self.games_read = asked
         advertised = {pid: (port, secret) for port, pid, secret in agents()}
         confirmed = {pid for pid, _name, _where in self.games}
@@ -389,6 +390,9 @@ class GamesMixin(FrameParts):
                 stats.adopt_old_file(profile)   # logged in: its name-only results become its own
         elif game[1]:
             profile = game[1]       # retain the server label gathered with this game's first reading
+        if profile:
+            applog.ensure_character(applog.character_path(settings.profile_server(profile), me.get("id"),
+                                                          me["name"], me.get("class")))
         account = s.get("_account")
         if profile and isinstance(account, str):
             try:

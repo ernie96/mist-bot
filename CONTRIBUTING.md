@@ -101,13 +101,10 @@ uv add <package>                 # a package the app needs
 uv add --group dev <package>     # a tool for checking it
 uv lock --upgrade                # move every pin to the newest allowed version
 uv lock --upgrade-package numpy  # just one
-uv run python export_requirements.py   # then refresh the pip files from the new lock
 ```
 
-`requirements.txt` (what the app runs on) and `requirements-dev.txt` (that, the checking tools and
-Nuitka) are the lock's pins, with hashes, for people who use pip instead of uv. They are made by
-`export_requirements.py`, never edited by hand; `tests/test_requirements.py` fails while either
-differs from `uv.lock`, and `release.py` exports them again when it sets a version.
+uv is the only supported setup: there are no pip requirements files (upstream dropped them in
+December 2026, and the fork followed).
 
 To check the pinned versions for known vulnerabilities, the way CI does:
 
@@ -248,8 +245,6 @@ The build job is not a required check on purpose: it never runs for a pull reque
 minor and patch updates of the locked Python packages (pyproject.toml, uv.lock), one with those of
 the workflow's actions (still pinned to commit SHAs), and one for each major update on its own; at
 most five open per ecosystem. They go through the same checks and are never merged automatically.
-On a Python one, run `uv run python export_requirements.py` on its branch and push: requirements*.txt
-are exported from uv.lock and the tests fail until they match.
 
 ## Releasing
 
@@ -272,7 +267,8 @@ with the notes beside them as `UncleFarmer-0.5.1.txt`.
 
 `uv run python sync_upstream.py` shows what is new on Uncle Farmer's `dev` and which files would
 conflict; `uv run python sync_upstream.py merge` merges it, settles the conflicts that always go the
-same way, rebuilds the translations and requirements, and lists the rest. `tests/test_fork.py` fails
+same way, rebuilds the translations and the lock, prints upstream's own pyproject.toml changes to
+carry over, and lists the rest. `tests/test_fork.py` fails
 when a merge undoes one of this fork's own changes. [FORK.md](FORK.md) lists them and how each
 conflict is settled.
 

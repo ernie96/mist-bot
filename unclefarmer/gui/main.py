@@ -19,7 +19,7 @@ import wx
 from .. import applog, messages, paths, settings, shortcuts, updater
 from ..clock import CLOCK, Clock
 from ..i18n import _
-from .common import Handler, ask, buttons, error, group, guide_text, info, labeled, opens, popup_actions, shortcut_label, show_text, tabs
+from .common import Handler, MARGIN, ask, buttons, error, group, guide_text, info, labeled, opens, popup_actions, shortcut_label, show_text, tabs
 from .mainparts import keys
 from .mainparts.carryon import CarryOnMixin
 from .mainparts.chain import ChainMixin
@@ -102,6 +102,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.market_windows: dict[int, MarketFrame] = {}
         self.sound_restorer = SoundRestore()
         self.games = []          # [(pid, character, map name)]
+        self.game_instances = {}
         self.killing_games: set[int] = set()
         self.unavailable_agents = {}  # pid -> (port, secret) for stale or unreachable agent records
         self.items = []          # [("plan"|"script", name)]
@@ -133,7 +134,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.bot_page()
         self.plans_page()
         self.log_page()
-        root.Add(self.nb, 1, wx.EXPAND | wx.ALL, 8)
+        root.Add(self.nb, 1, wx.EXPAND | wx.ALL, MARGIN)
         panel.SetSizer(root)
         self.CreateStatusBar()
 

@@ -23,17 +23,22 @@ def _imports() -> str:
     # the GUI library, without wx.App: no window, no message loop
     import base64
 
+    import certifi                                 # the updater checks GitHub's certificate with it
     import cryptography                            # the updater checks signatures with it
     import numpy
-    import orjson
     import pydantic
     import wx
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    from . import updater
+    from . import jsonio, updater
     Ed25519PublicKey.from_public_bytes(base64.b64decode(updater.PUBLIC_KEY))
+    ca = certifi.where()
+    if not os.path.isfile(ca) or os.path.getsize(ca) <= 0:
+        raise RuntimeError("certifi CA bundle missing at %s" % ca)
+    if jsonio.loads(jsonio.dumps({"ok": [1, "é"]})) != {"ok": [1, "é"]}:
+        raise RuntimeError("JSON round trip failed")
     gui: str = wx.VERSION_STRING
-    return "wx %s, numpy %s, orjson %s, pydantic %s, cryptography %s" % (
-        gui, numpy.__version__, orjson.__version__, pydantic.VERSION, cryptography.__version__)
+    return "wx %s, numpy %s, pydantic %s, cryptography %s, certifi, json" % (
+        gui, numpy.__version__, pydantic.VERSION, cryptography.__version__)
 
 
 def _native() -> str:

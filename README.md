@@ -127,19 +127,8 @@ uv run UncleFarmer.pyw
 ```
 
 `uv sync` installs the exact versions pinned in `uv.lock` into `.venv`: the app's packages, the
-checking tools and Nuitka. Every dependency is listed in `pyproject.toml`.
-
-Without uv, pip installs the same pinned versions (with Python 3.14 from python.org):
-
-```
-py -3.14 -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python agent/build_agent.py
-.venv\Scripts\python UncleFarmer.pyw
-```
-
-`requirements.txt` is what the app needs to run; `requirements-dev.txt` adds the checking tools
-(`python check.py`) and Nuitka (`python build_exe.py`).
+checking tools and Nuitka. Every dependency is listed in `pyproject.toml`. uv is the only supported
+way to set it up: there are no pip requirements files any more (upstream dropped them too).
 
 `uv run python build_exe.py` builds one file, `dist\Uncle Farmer\UncleFarmer.exe`, with Nuitka.
 Put it in a folder of its own: it unpacks itself to your cache folder, puts the game agent in an

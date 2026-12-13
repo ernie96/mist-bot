@@ -103,16 +103,24 @@ run's lines whatever is chosen there.
 Two more files there say how Uncle Farmer itself started and closed. `bootup.log` has a block for
 each start: settings, language, the window, the hotkeys, the update check and the agent, each
 "started" and then "done" or "FAILED" with the error, and an END line: "ready", or the step it
-failed at. `teardown.log` does the same for each close: stopping the bots (one that doesn't end
+failed at. `app\teardown.log` does the same for each close: stopping the bots (one that doesn't end
 within 5 seconds is noted), the message and chat readers, the hotkeys and the timer, then "closed".
 If Uncle Farmer won't open, or hangs while closing, these two files say where. They are written
 whatever Settings, Logging says, as `errors.log` is, and rotate the same way.
+
+Each character also has a log of its own, `chars\<server>\<class>\<character id>\<name>.log` in
+the same folder, started once the game tells the bot who the character is. The updater writes to
+`updater\updater.log`.
 
 ### The game's numbers the bot has seen
 
 The game names everything by a number: each item, monster, skill and talent. Uncle Farmer is moving to these numbers, which don't change with the game's language, instead of the names. The game keeps no list of them, so the bot notes the ones it sees while it works in `profiles\_learned_ids.json`: an item's number and English name (a shop's also gives its price and description), a monster's number, name, maps and most HP, and skill, profession and talent numbers with their class.
 
 Nothing about you is in it: no character, no player, no pet's name, no chat, no position. It stays on your PC; nothing is sent. If you send it to the developers (in a GitHub issue or the players' group, for example), its numbers go into the table that comes with the bot, so every player's bot knows them.
+
+### The NPCs the bot has talked to
+
+An NPC's name depends on the game's language pack, its place and its menu's service number don't. Each time the bot talks to an NPC, which it still finds by its name, it notes in `profiles\_learned_npc_checks.json` whether the place and the number would have given the same one: the NPC, its map and cell, the numbers, the game's language and the server. No player, no character and no menu text is in it, and nothing is sent. Sent to the developers, it shows where the names can be done without.
 
 ## Plans
 
@@ -242,6 +250,23 @@ The bot reads each new announcement between two fights and says the time ("the s
 06:00 (in 45 min): farming until then"), again 30 and 5 minutes before, and farms until then. In the
 last 30 minutes it starts no experience card (the restart wipes its bonus) and doesn't go into an
 experience dungeon.
+
+The game also says it in the chat: an announcement an hour before, "The server will be restarted at
+6:00 am UTC. Please do not perform important operations before restarting to avoid losing items."
+four minutes before, and "The server is about to shut down" seconds before. The bot reads those
+lines too (the game's own, never a player's copy), so it knows the time even when it never read the
+menu. In the last 5 minutes, and until the server is back, it does as the game asks: no trip to town
+to restock, to empty a full bag or to share arnebia in the secret room ("the server restarts at
+06:00: no trip to town until it is back"; the farm goes on, and the trip is made after). A job from
+the Tools menu, a trigger, a schedule or a script waits where it is, fighting back if attacked, then
+goes on ("the server is back: selling shards goes on"). That is every job that moves items or money:
+selling, buying, storing, restocking, cleaning the bag, gathering, the daily chores, the crafting
+tools, breaking gems, the collection, and the script's buy, sell, withdraw, deposit, market buy and
+transfer. Updating shard prices, losing experience, dungeons (they have their own half hour),
+bounty hunting, the construction scan and every Check only don't wait. If the restart hasn't come
+10 minutes after its time, the job goes on anyway. A job already under way is never cut in half. A
+run started just after a restart doesn't wait. A monster written off as taking no damage just
+before the server went away (nothing takes damage then) is fought again once it is back.
 
 Once the server is away, announced or not, the bot says so and waits in the same game: a try every
 10 seconds for five minutes, every minute up to half an hour, then every five minutes, for six hours
@@ -642,7 +667,7 @@ their combos whenever the skills they name are on your keys. The run's log lists
 - **Enhanced Explosion:** Corrosion Spell on the target, then Skeleton Explosion, which always crits
   on it. **Divine Whip:** Mind Whip kept on the target, Divine Nova while it is.
 - **Steady Hands:** Aimed Shot just before Rapid Arrows or Marked Shot. Ignition once Pyroblast and
-  Blazing Storm built three fire elements.
+  Blazing Storm built all five fire elements.
 - **On a critical hit** (Call of the Wilderness, Flame Combo, Crisp Wisdom, Wisdom, Dead Toxin
   Surge, Enrage, Blazing Combo): the skill whose cooldown the crit ended goes next. These need
   agent 28 or newer, the version that tells the bot about critical hits.
@@ -738,10 +763,21 @@ time Uncle Farmer starts or a game connects. A sound that was already playing ma
 goes quiet. Scripts can wait for and mute sounds too (`sound_wait`, `sound_mute`, `sound_watch`;
 see the script guide).
 
-Both tools can use your own gang's craftsmen (gangs pay less), another gang's (type its name), or
-the nearest city's; a gang's craftsmen stand in its base's Outer hall. They never spend below your
-arnebia reserve, and have a **Check only** button that walks there, reads the real prices and
-chances, says what it would do, and spends nothing.
+Both tools can use your own gang's craftsmen, another gang's (type its name), or the nearest
+city's; a gang's craftsmen stand in its base's Outer hall. They never spend below your arnebia
+reserve, and have a **Check only** button that walks there, reads the real prices and chances, says
+what it would do, and spends nothing.
+
+Each gang sets its prices as a share of a city's: one for its members, one for its allies and one
+for everyone else (the gang's manager in the outer hall shows them). Your own gang's are cheaper
+than a city's and an ally's nearly as cheap, but another gang's can cost more than a city (170% for
+gems in one gang). Another gang is looked for in the Gang Entrance's Allied gangs list first, then
+in All gangs. "My own gang's" always means your gang: started in an ally's base, the bot goes to
+your own gang's craftsmen. It knows whose base it stands in by the base's name ("Disorder Guild
+encampment"). A run started in an ally's or another gang's outer hall comes back to it at its end
+by that gang's name (the first time, before the bot knows your own gang, it may go through your
+gang's base on the way); one started in your own gang's base, either hall, comes back by your own
+way in, since other gangs' inner halls are for their members only.
 
 ### Gem Maker
 
@@ -811,7 +847,7 @@ Open **Tools, Potion Maker** or press **Ctrl+Shift+O**. It uses the Pharmacist i
 
 ### Craft equipment
 
-Open **Tools, Craft equipment** or press **Ctrl+Shift+Q**. It crafts a list of equipment pieces at the **Equipment Maker** in a gang base's outer hall (your own gang's, or another gang's by its name) or at the nearest city's blacksmith. Every gang has its own fees and they are always lower than a city's, so the gang is the default; the city is used when the gang's can't be reached.
+Open **Tools, Craft equipment** or press **Ctrl+Shift+Q**. It crafts a list of equipment pieces at the **Equipment Maker** in a gang base's outer hall (your own gang's, or another gang's by its name) or at the nearest city's blacksmith. Every gang has its own fees, lower than a city's for its members and its allies (another gang's may not be), so the gang is the default; the city is used when the gang's can't be reached.
 
 - **List**: choose the level (30 to 100), the class, the piece and the quality of the recipe, how many (0: as many as there are materials for), and **Add to the list**. The list is crafted from top to bottom; change a line's number, move it up or down, or take it off. The materials one piece needs are shown with what your bag had at the last scan.
 - **Quality of the recipe**: a sophisticated, perfect or rare recipe always makes that grade; a normal one makes any grade, crude to legendary, which is how players hunt for a legendary piece.
@@ -930,8 +966,10 @@ window says which skill the last scan found and its rank, from Newbie to Grand M
   order: your own gang ("Add our own gang") and any other gang by its name ("Add a gang by name",
   as the Gang Entrance's list shows it), for players who gather in a friend's or an allied gang.
   The bot goes to each in turn: into the gang's base (another gang is found through the Gang
-  Entrance's "all gangs" list), talks to the entrance for your skill, reads its level, saturation
-  and fee, and goes in, for a fee up to the limit you set and never below your arnebia reserve.
+  Entrance's "Allied gangs" list, then "All gangs", which takes it straight into that gang's outer
+  hall), talks to the entrance for your skill, reads its level, saturation and fee, and goes in,
+  for a fee up to the limit you set and never below your arnebia reserve. An area dearer than your
+  limit is left for the rest of the day; raising the limit lifts that.
   Each gang's area once a game day. After half an hour the game puts you back outside and the bot
   goes on to the next gang. It sells what you carry before each one, since that half hour can't
   be left and taken up again.
@@ -963,9 +1001,13 @@ window says which skill the last scan found and its rank, from Newbie to Grand M
   when Vitality is down to" (When to stop tab) reads the Vitality on the character sheet while it
   gathers, and doesn't set out at all when it is already that low.
 
-Check only reads the gang area's entrance and says where it would gather. Sell the collection now, in the game's
-menu in the Games list, sells to all three buyers from wherever you are. In a script: `gather`,
-`gather check`, `sell_collection` or `sell_collection fish`.
+Check only reads the gang area's entrance and says where it would gather. Sell the collection now,
+in the game's menu in the Games list, sells the fish, ore and herbs in the bag from wherever you
+are: the buyer for your gathering skill first, then the buyers for the other goods it recognises,
+however you got them (gathered, bought at the market or otherwise). What Bag and supplies says to
+keep is never sold, nor the number you keep of an item. Gathering itself still sells only what it
+gathers. In a script: `gather`, `gather check`, `sell_collection`, `sell_collection fish` or
+`sell_collection all`.
 
 ### Shard prices
 
@@ -1554,10 +1596,21 @@ The assistant starts `UncleFarmer.exe --mcp`, which has no window: it passes eac
 open Uncle Farmer, and starts Uncle Farmer if it isn't open. While the setting is off, every request
 is refused with a message saying where to turn it on.
 
-Requests that spend arnebia, sell or throw away items, send chat or private messages, log the character out for a while, delete a plan
-or schedule, close games, reinstall the agent, install an update or close Uncle Farmer only work when
-the assistant says it asked you first (confirm). The control switches themselves can only be
-changed by you. Every request is written to the day's log as "control by another program".
+Requests that spend arnebia, sell or throw away items, send chat or private messages, log the character out for a while, delete a plan,
+a schedule or a keyboard profile, close games, reinstall the agent, install an update or close
+Uncle Farmer only work when the assistant says it asked you first (confirm). So does a script it
+sends to run that buys, sells, uses the market, transfers, chats, deposits, withdraws, uses an item
+or runs one of those jobs; such a script starts only while the character it was meant for is still
+the one logged in. The control switches, the game folder and the game account a character uses can
+only be changed by you. A request with a misspelled or unknown setting name, or a value of the
+wrong kind, is refused rather than guessed at, and a chat line is at most 300 characters on one
+line. Every request is written to the day's log as "control by another program".
+
+Besides the above, an assistant can set how a following character respawns, send it home (to where
+the farm started, or with the hearthstone), list what a schedule can run, read and change Uncle
+Farmer's keyboard shortcuts, save and delete Keyboard Manager profiles (for one character, its
+class or everyone), move a character chain on to its next character or set its rows, and changing
+the Autopilot's start choices keeps its daily schedule in step, as the window's Save does.
 
 ## Updates
 
@@ -1600,7 +1653,7 @@ project is deleted and never run. Then Uncle Farmer closes, a small helper puts 
 place of the old one, and starts it. If the old one can't be replaced, it is kept, and Uncle
 Farmer says so when it starts. The old exe, kept as UncleFarmer.exe.old during the update, is
 removed at the next start, and the `update` folder is emptied. Every step (the check, the
-download, the signature, installing, cleaning) is written to `logs/update.log`.
+download, the signature, installing, cleaning) is written to `logs\updater\updater.log`.
 
 You can also update by hand: close Uncle Farmer and the games, and put a newer UncleFarmer.exe
 in place of yours. Either way your characters, plans, scripts, settings and logs stay as they are,

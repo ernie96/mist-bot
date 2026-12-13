@@ -17,7 +17,7 @@ from .. import gamekeys, scan, settings
 from ..engine import bosses, combat, healgap, keyboard, medals, potions, profilecopy, triggers, xpcard
 from ..i18n import N_, _
 from ..link import AgentError, AgentLink, games
-from .common import (Dialog, Form, Handler, KeyDialog, ask, buttons, enable_label, error, first_selected, group, info,
+from .common import (CONTROL_GAP, Dialog, Form, Handler, KeyDialog, ask, buttons, enable_label, error, first_selected, group, info,
                      key_ok, labeled, ok_cancel, opens, page, pick, read_decimal, save_file, select_row, tabs)
 from .copyfrom import CopyFromDialog, other_characters
 from .teamtab import load_team, save_team, team_page
@@ -429,6 +429,11 @@ class ProfileDialog(Dialog):
         f = group(panel, box, _("Running out"))
         self.potions_out = f.check(_("Stop when the potions run &out (unless a restock rule brings more)"),
                                    p.get("stop_when_out_of_potions", True))
+        f = group(panel, box, _("Checking vitals"))
+        self.health_only_in_combat = f.check(
+            _("Ask for HP, MP and the pet's vitals only at the start and in &combat"),
+            p.get("health_only_in_combat", False),
+        )
 
     def travel_page(self, nb: wx.Notebook) -> None:
         p = self.p
@@ -458,13 +463,13 @@ class ProfileDialog(Dialog):
         f = Form(panel)
         self.farm_talents = f.check(_("&Change the talents for farming, at the nearest talent master before the "
                                       "run sets out"), p.get("farm_talents", False))
-        box.Add(f.grid, 0, wx.BOTTOM, 6)
+        box.Add(f.grid, 0, wx.BOTTOM, CONTROL_GAP)
         self.farm_talent_list = labeled(panel, box, _("Talents to &farm with:"),
                                         lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         f = Form(panel)
         self.talents_back = f.check(_("Put the &usual talents back when the run ends in a town with a talent "
                                       "master (no trip for it)"), p.get("talents_back", False))
-        box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, 6)
+        box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, CONTROL_GAP)
         self.usual_talent_list = labeled(panel, box, _("U&sual talents:"),
                                          lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         buttons(panel, box, (_("&Tick the talents that are on now, in both lists"), self.on_talents_now))
@@ -535,13 +540,13 @@ class ProfileDialog(Dialog):
         f = Form(panel)
         self.farm_medals = f.check(_("&Change the medals for farming, before the run sets out (the medals not "
                                      "ticked come off)"), p.get("farm_medals", False))
-        box.Add(f.grid, 0, wx.BOTTOM, 6)
+        box.Add(f.grid, 0, wx.BOTTOM, CONTROL_GAP)
         self.farm_medal_list = labeled(panel, box, _("Medals to &farm with:"),
                                        lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         f = Form(panel)
         self.medals_back = f.check(_("Put the &usual medals back on when the run ends, wherever it ends"),
                                    p.get("medals_back", False))
-        box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, 6)
+        box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, CONTROL_GAP)
         self.usual_medal_list = labeled(panel, box, _("U&sual medals:"),
                                         lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         buttons(panel, box, (_("&Tick the medals worn now, in both lists"), self.on_medals_now))
@@ -637,7 +642,7 @@ class ProfileDialog(Dialog):
                     "Skip this list when the run starts on its first farming &map (a Stop, then a start "
                     "again where it was farming)"))
                 self.skip_before.SetValue(bool(self.p.get("skip_before_on_farm", True)))
-                body.Add(self.skip_before, 0, wx.BOTTOM, 6)
+                body.Add(self.skip_before, 0, wx.BOTTOM, CONTROL_GAP)
             editor = SequenceEditor(child, cfg, keyboard_names=tuple(keyboard.names(self.p)))
             self.trigger_editors[stage] = editor
             body.Add(editor, 1, wx.EXPAND)
@@ -930,6 +935,7 @@ class ProfileDialog(Dialog):
         p["mp_use"] = self.mp_use.GetValue()
         p["heal_with_skill"] = self.heal_skill.GetValue()
         p["stop_when_out_of_potions"] = self.potions_out.GetValue()
+        p["health_only_in_combat"] = self.health_only_in_combat.GetValue()
         p["speed_beast"] = self.speed_values[max(0, self.speed_beast.GetSelection())]
         p["end_with_hearthstone"] = self.end_hearth.GetValue()
         p["trigger_sequences"] = {stage: editor.value() for stage, editor in self.trigger_editors.items()}
