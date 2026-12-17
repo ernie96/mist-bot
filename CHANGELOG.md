@@ -1,9 +1,50 @@
 # What's new
 
-## 1.0.18
+## 1.0.19
 
 This version comes with game agent 87. Uncle Farmer offers it when it starts: close your games
 first, then start them again.
+
+**Menus: the bot waits for the game's answer**
+
+- After a choice the bot waits for the next menu or text box to come up, up to 3 seconds, instead of a
+  fixed pause. It chooses only while the menu it read is still the one open, and never while a text box
+  is open.
+- When the game's answer to a choice can't be told, the run stops and says so, instead of choosing
+  again and maybe buying or selling twice.
+
+**Teleport skills work without a skill key**
+
+- A Mage's Teleportation and an Elf's Elven Teleportation on no skill key are cast from the combat
+  skills panel, which is then put back as it was. No skill key is filled for them any more.
+
+**Gathering: the right map for your level**
+
+- The character sheet is read before a place outside is chosen, so a level from an old reading no
+  longer picks the wrong map. If the level can't be read, places that need one are left out.
+- "Gathered at" a place is in the results only after a cast there.
+
+**Corpse harvesting: an old Vitality reading no longer ends it**
+
+- When Vitality looks used up, the sheet is read again before harvesting stops for the day: the low
+  number could be from before the daily reset.
+
+**Farming plan: maps for your level**
+
+- The filter reads the level from the game selected in the Games list, asking for the character sheet
+  if it has to, and says so when the level can't be read.
+
+**Updates: GitHub's request limit**
+
+- When GitHub says it was asked too often, the update check waits as long as GitHub asks, also after a
+  restart, and Help, Check for updates says when to try again. A check within 5 minutes of the last one
+  uses the same answer.
+
+## 1.0.18
+
+The game agent is the one 1.0.17 came with, 86 (these notes first said 87, which was wrong). Coming
+from 1.0.17 your games needn't be restarted; from an older version, close them first when Uncle
+Farmer offers the agent, then start them again.
 
 **Control by an AI assistant**
 

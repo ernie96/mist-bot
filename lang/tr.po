@@ -2002,6 +2002,10 @@ msgstr "Güncellemeleri aramak için GitHub'a ulaşılamadı: {why}"
 msgid "Couldn't read keyboard settings from the game."
 msgstr "Klavye ayarları oyundan okunamadı."
 
+msgid ""
+"Couldn't read the character's level. Open the character sheet in the game, then try again."
+msgstr ""
+
 msgid "Couldn't read the game: {err}"
 msgstr "Oyun okunamadı: {err}"
 
@@ -2702,6 +2706,9 @@ msgstr "Daha &fazla Seviye 1 parçayı şuradan al:"
 
 msgid "Getting there"
 msgstr "Oraya ulaşım"
+
+msgid "GitHub's update request limit was reached. Try again in {delay}."
+msgstr ""
 
 msgid "Give the script a name."
 msgstr "Betiğe bir ad ver."
@@ -7598,6 +7605,9 @@ msgid ""
 msgstr ""
 "farm öncesi çanta okunamadı: bu oyunda yalnızca kural seçtiğin eşyalar satılır, depolanır ya da atılır"
 
+msgid "couldn't read the character level for Gathering"
+msgstr ""
+
 msgid ""
 "couldn't read the equipment in the bag before farming: none of it is thrown away for now"
 msgstr "farm öncesi çantadaki ekipman okunamadı: şimdilik hiçbiri atılmıyor"
@@ -10510,6 +10520,9 @@ msgstr ""
 
 msgid "the game's keys can't be used: {why}"
 msgstr "oyunun tuşları kullanılamıyor: {why}"
+
+msgid "the game's menu choice could not be confirmed ({why})"
+msgstr ""
 
 msgid "the game's own speech is off while the bot runs"
 msgstr "bot çalışırken oyunun kendi konuşması kapalı"

@@ -2027,6 +2027,10 @@ msgstr "Updates dekhne ke liye GitHub tak nahi pahunch saka: {why}"
 msgid "Couldn't read keyboard settings from the game."
 msgstr "Game se keyboard settings nahi parh sake."
 
+msgid ""
+"Couldn't read the character's level. Open the character sheet in the game, then try again."
+msgstr ""
+
 msgid "Couldn't read the game: {err}"
 msgstr "Game parhi nahi ja saki: {err}"
 
@@ -2730,6 +2734,9 @@ msgstr "Mazeed Level 1 shards &kahan se:"
 
 msgid "Getting there"
 msgstr "Wahan pohanchna"
+
+msgid "GitHub's update request limit was reached. Try again in {delay}."
+msgstr ""
 
 msgid "Give the script a name."
 msgstr "Script ko ek naam dein."
@@ -7747,6 +7754,9 @@ msgid ""
 msgstr ""
 "farming se pehle bag nahi parh saka: is run mein sirf woh items sell, store ya throw honge jin ke liye aap ne khud rule chuna hai"
 
+msgid "couldn't read the character level for Gathering"
+msgstr ""
+
 msgid ""
 "couldn't read the equipment in the bag before farming: none of it is thrown away for now"
 msgstr ""
@@ -10741,6 +10751,9 @@ msgstr ""
 
 msgid "the game's keys can't be used: {why}"
 msgstr "game ki keys istemal nahi ho sakti: {why}"
+
+msgid "the game's menu choice could not be confirmed ({why})"
+msgstr ""
 
 msgid "the game's own speech is off while the bot runs"
 msgstr "bot chalne ke doran game ki apni speech band rehti hai"

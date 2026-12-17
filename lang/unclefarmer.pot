@@ -1974,6 +1974,10 @@ msgstr ""
 msgid "Couldn't read keyboard settings from the game."
 msgstr ""
 
+msgid ""
+"Couldn't read the character's level. Open the character sheet in the game, then try again."
+msgstr ""
+
 msgid "Couldn't read the game: {err}"
 msgstr ""
 
@@ -2657,6 +2661,9 @@ msgid "Get more Level 1 shards &from:"
 msgstr ""
 
 msgid "Getting there"
+msgstr ""
+
+msgid "GitHub's update request limit was reached. Try again in {delay}."
 msgstr ""
 
 msgid "Give the script a name."
@@ -7373,6 +7380,9 @@ msgid ""
 "couldn't read the bag before farming: only the items you chose a rule for are sold, stored or thrown away this run"
 msgstr ""
 
+msgid "couldn't read the character level for Gathering"
+msgstr ""
+
 msgid ""
 "couldn't read the equipment in the bag before farming: none of it is thrown away for now"
 msgstr ""
@@ -10200,6 +10210,9 @@ msgid ""
 msgstr ""
 
 msgid "the game's keys can't be used: {why}"
+msgstr ""
+
+msgid "the game's menu choice could not be confirmed ({why})"
 msgstr ""
 
 msgid "the game's own speech is off while the bot runs"

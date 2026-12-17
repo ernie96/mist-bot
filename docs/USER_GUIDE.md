@@ -346,7 +346,7 @@ Burial Village, mist gods Ruins and the other high-level lands) are used for tra
 make the trip shorter; they cost only mana. The bot walks out of a town's safe zone first (no skill
 or attack works inside one), deals with anything attacking it, since a hit breaks the 10-second
 channel, gets off its fusion beast, and picks the place from the game's list. A skill on no key is
-put on an empty skill key. The places are learned from the game's menu the first time. After three
+cast from the combat skills panel. The places are learned from the game's menu the first time. After three
 broken tries it goes another way. Character, Settings, Travel, "Use the class's teleport skill
 (Mage, Elf)" turns it off.
 
@@ -704,7 +704,7 @@ repeat a skill that is also on another key, for you to decide. Turn it off on th
 **Skill page 2.** The bot uses both pages of skill keys. If you never use page 2, tick "Use only the
 skills of page 1 (never turn to skill page 2)" in Character, Settings, Fighting (off to start with).
 The skills on page 2 are then never used, the keys the bot fills are on page 1 only (a heal, shield,
-dispel, buff or teleport skill only on page 2 goes on a free key of page 1, else the bot says what is
+dispel or buff skill only on page 2 goes on a free key of page 1, else the bot says what is
 missing), and attack skills are never moved: put the ones you want on page 1.
 
 ### Repairs
@@ -1616,7 +1616,8 @@ the Autopilot's start choices keeps its daily schedule in step, as the window's 
 
 When it starts, and again every 6 hours while it is open, Uncle Farmer asks its GitHub releases
 page whether there is a newer version, and offers it with what changed; Help, Check for updates
-asks at any time. The check while it is open says nothing when there is no new version, and it
+asks at any time. If GitHub has been asked too often from your connection, it says when to try
+again. The check while it is open says nothing when there is no new version, and it
 waits to offer one until no bot is running and no dialog of Uncle Farmer's is open. Say yes and it downloads the
 release, checks it, and restarts as the new version. If games are open, it asks first: the update
 replaces the agent they have loaded, so press **OK** and it closes every Mist World window, then
