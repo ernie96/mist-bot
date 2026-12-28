@@ -41,6 +41,7 @@ from .. import jsonio
 from ..clock import clock_for
 from ..errors import carry_on
 from ..i18n import _
+from . import hazards
 
 if TYPE_CHECKING:
     from .bot import Bot
@@ -86,6 +87,8 @@ class Gear:
         self.said_no_tool = False
         self.said_old_agent = False
         self.said_wait = False
+        self.stuck = False          # something is broken and no toolbox can mend it (the stop waits for the
+                                    # fight to end, or for the next look)
         self.pending: _PendingToolbox | None = None
         self.tried: tuple[str, int, int] | None = None   # (toolbox, how many of it, and of all
                                                      # toolboxes, we had) of a request that didn't
@@ -211,6 +214,9 @@ def check(bot: Bot) -> bool:
     nothing to repair it ends the run safely, if the profile says so (stop_when_gear_broken):
     broken gear makes every fight harder until the character dies."""
     p = bot.p
+    if hazards.leaving(bot):     # out of a danger zone first: nothing is mended or stopped on the way
+        _put_off(bot)
+        return False
     if (p.get("repair_with") or "toolbox") == "off" or bot.held or getattr(bot, "repairing", False):
         return False
     if getattr(bot, "dying_on_purpose", False):
@@ -223,6 +229,7 @@ def check(bot: Bot) -> bool:
     if now - g.checked_at < CHECK_EVERY:
         return False
     g.checked_at = now
+    stop_if_stuck(bot)
     first = not g.started_at
     if first:
         g.started_at = now
@@ -249,9 +256,66 @@ def check(bot: Bot) -> bool:
         return False
     bot.repairing = True
     try:
-        return repair(bot, gone)
+        done = repair(bot, gone)
     finally:
         bot.repairing = False
+    if not done:
+        stop_if_stuck(bot)
+    return done
+
+
+def _put_off(bot: Bot) -> None:
+    """Walking out of a danger zone, a question of ours that came late takes the walking keys: close
+    it (nothing is spent unconfirmed) and ask again once out."""
+    if bot.gear.pending is None or not owns_question(bot, bot.dialog()) or not bot.close_dialogs():
+        return
+    forget_question(bot)
+
+
+def forget_question(bot: Bot) -> None:
+    """A toolbox question of ours was closed unanswered: nothing was spent, and it is asked again
+    without the wait a question that never came gets."""
+    g = getattr(bot, "gear", None)
+    if g is None or g.pending is None:
+        return
+    g.pending = g.tried = None
+    g.failed_at = 0.0
+
+
+def _cannot_repair(bot: Bot) -> None:
+    """Broken gear that no toolbox in the bag can mend (the game turned it down, or it is still broken after
+    the repair): the stop is due, as soon as no fight is on (stop_if_stuck)."""
+    bot.gear.stuck = bool(bot.p.get("stop_when_gear_broken", True))
+
+
+def stop_if_stuck(bot: Bot) -> None:
+    """End the run safely when gear is broken and no toolbox can mend it, if the profile says so
+    (stop_when_gear_broken). Not in a fight (the stop waits for it, with no ten minutes' wait of its own),
+    and only for what is still broken now: gear the player mended by hand meanwhile cancels it. An
+    unreadable equipment list changes nothing."""
+    g = bot.gear
+    if not g.stuck or bot.in_fight:
+        return
+    if not bot.p.get("stop_when_gear_broken", True):
+        g.stuck = False
+        return
+    rows = equipment(bot)
+    if not rows:
+        return
+    items = broken(bot)
+    if not items:
+        g.stuck = False
+        return
+    from .bot import Stopped
+    bot.log(_("{items} still broken and no toolbox can repair it - going somewhere safe and stopping",
+              items=", ".join(items)), speak=True)
+    g.stuck = False             # the way to safety runs look_after, which comes back here: stop once
+    bot.repairing = True        # and, as with the stop for no toolbox at all, no repair on that way
+    try:
+        bot.finish()
+    finally:
+        bot.repairing = False
+    raise Stopped(_("gear broken, can't be repaired"))
 
 
 def _used_meanwhile(bot: Bot, g: Gear, now: float, gone: list[str]) -> bool:
@@ -279,6 +343,7 @@ def _used_meanwhile(bot: Bot, g: Gear, now: float, gone: list[str]) -> bool:
     if left >= had and sum(counted.values()) >= had_all:
         return False
     g.tried = None
+    g.stuck = False
     g.warned.clear()
     g.repaired_at = now
     g.failed_at = 0.0
@@ -304,7 +369,10 @@ def repair(bot: Bot, gone: list[str] | None = None) -> bool:
         if not g.said_no_tool:
             g.said_no_tool = True
             bot.log(_("the gear needs repairing, but there's no toolbox on a hotkey or in the bag"), speak=True)
-        if gone and bot.p.get("stop_when_gear_broken", True) and not bot.in_fight:
+        if gone and bot.p.get("stop_when_gear_broken", True):
+            if bot.in_fight:
+                _cannot_repair(bot)       # the stop comes when the fight is over, not ten minutes later
+                return False
             from .bot import Stopped
             bot.log(_("{items} broken and nothing to repair it with - going somewhere safe and stopping",
                       items=", ".join(gone)), speak=True)
@@ -382,9 +450,12 @@ def _use_toolbox(bot: Bot, name: str, key: str | None, count: int, can_hand_over
         if rows and all(isinstance(r.get("equipped"), int) and r["equipped"] >= 0 for r in rows):
             g.warned.clear()
             g.tried = None            # nothing was used: nothing to count
+            g.stuck = False
         else:
             # the warnings stay, so check() would ask again in CHECK_EVERY seconds: wait instead
             g.failed_at = clock_for(bot).time()
+            if rows:
+                _cannot_repair(bot)   # the game says nothing is repairable, and something is still broken
         return FAILED
     if any(re.search(TOO_HIGH, t, re.I) for t in texts) or not any(re.search(ASK, t, re.I) for t in texts):
         bot.close_dialogs()
@@ -394,6 +465,8 @@ def _use_toolbox(bot: Bot, name: str, key: str | None, count: int, can_hand_over
             return WEAK
         g.failed_at = clock_for(bot).time()
         bot.log(line, speak=True)
+        if re.search(TOO_HIGH, " ".join(texts), re.I):
+            _cannot_repair(bot)       # turned down, and no stronger toolbox to hand over to
         return FAILED
     limit = next((int(m.group(1)) for t in texts for m in [LEVEL_LIMIT.search(t)] if m), 0)
     lv = level(bot)
@@ -423,6 +496,7 @@ def _use_toolbox(bot: Bot, name: str, key: str | None, count: int, can_hand_over
             return WEAK
         g.failed_at = clock_for(bot).time()
         bot.log(line, speak=True)
+        _cannot_repair(bot)           # the last toolbox left the gear broken
         return FAILED
     if not verified:
         g.failed_at = clock_for(bot).time()
@@ -438,6 +512,7 @@ def _use_toolbox(bot: Bot, name: str, key: str | None, count: int, can_hand_over
     g.failed_at = 0.0
     g.said_wait = False
     g.tried = None
+    g.stuck = False
     bot.log(_("all the gear repaired with a {tool}", tool=name))
     return DONE
 

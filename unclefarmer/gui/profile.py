@@ -13,13 +13,15 @@ from typing import Any, TypedDict, cast
 
 import wx
 
-from .. import gamekeys, scan, settings
-from ..engine import bosses, combat, healgap, keyboard, medals, potions, profilecopy, triggers, xpcard
+from .. import gamekeys, scan, settings, speech, travel
+from ..engine import (bosses, combat, corpses, healgap, keyboard, medals, potions, profilecopy, triggers, xpcard,
+                      zonefarm)
 from ..i18n import N_, _
 from ..link import AgentError, AgentLink, games
 from .common import (CONTROL_GAP, Dialog, Form, Handler, KeyDialog, ask, buttons, enable_label, error, first_selected, group, info,
-                     key_ok, labeled, ok_cancel, opens, page, pick, read_decimal, save_file, select_row, tabs)
+                     key_ok, labeled, ok_cancel, opens, page, pick, read_decimal, save_file, select_row, show_control, tabs)
 from .copyfrom import CopyFromDialog, other_characters
+from .listgestures import Act, ListGestures
 from .teamtab import load_team, save_team, team_page
 from .triggers import SequenceEditor
 
@@ -30,7 +32,9 @@ MAIN_FIGHTING = ("attack_style", "fight_back", "nearest_monster", "fight_locked"
                  "skills_by_slot", "use_buffs", "use_dispel", "use_combos", "fill_empty_keys", "skill_page_one")
 # What the character window's "Copy from another character" can copy, in its list's order.
 COPY_PARTS = (("before", N_("Before farming list")), ("after", N_("After farming list")),
-              ("fighting", N_("Fighting settings (not the keys)")), ("team", N_("Team settings")))
+              ("fighting", N_("Attack settings and skill use (not the keys, PK mode, deaths, low HP, corpses, bosses "
+                              "or chests)")),
+              ("team", N_("Team settings (not Team Monster Hunting)")))
 PK_MODE_LABELS = (N_("Pacifist mode"), N_("Pacifist mode with counterattack"), N_("Moral Mode"),
                   N_("Gang mode"), N_("Team mode"), N_("All mode"))
 TARGET_MODE_LABELS = (N_("All"), N_("Own side"), N_("Enemies"), N_("NPCs"))
@@ -66,6 +70,9 @@ KEYS = (
 REQUIRED = {"move.up", "move.down", "move.left", "move.right", "target.west", "target.north", "target.south",
             "target.east", "pk_key", "target_mode_key", "bag_up", "bag_down", "bag_left", "bag_right",
             "use_key", "category_key"}
+# The bot presses these without checking that they are set, and a value saved empty replaces the default:
+# it would send a key line with no key and stop. So Change key never offers "none" for them.
+ALWAYS_PRESSED = set(settings.ALWAYS_PRESSED_KEYS)
 
 
 class PotionTiming(TypedDict):
@@ -100,6 +107,12 @@ def get_key(p: dict[str, Any], k: str) -> str:
     return p.get(k, "") or ""
 
 
+def key_setting(k: str) -> str:
+    """The profile setting that holds KEYS' entry k: one dict for the four walking keys, one for the four
+    targeting keys, else the entry's own name."""
+    return "move_keys" if k.startswith("move.") else "target_keys" if k.startswith("target.") else k
+
+
 def set_key(p: dict[str, Any], k: str, v: str) -> None:
     if k.startswith("move."):
         p["move_keys"][k[5:]] = v
@@ -109,15 +122,25 @@ def set_key(p: dict[str, Any], k: str, v: str) -> None:
         p[k] = v
 
 
+# The two boxes of potion_timing, "when" and "time", for a life potion and for a mana potion (the pet's follow
+# theirs). A page holds both kinds, one after the other, and the two boxes read the same, so each kind has its
+# own Alt letter: the same words, a different letter.
+POTION_BOXES = {
+    "hp": (N_("Set when to drink &myself"), N_("Set the time &between potions myself")),
+    "mp": (N_("Set &when to drink myself"), N_("Set the time between &potions myself")),
+}
+
+
 def potion_timing(f: Form, p: dict[str, Any], kind: str) -> PotionTiming:
     """When to drink a kind of potion ("hp", "mp", "pet_hp", "pet_mp") and how often, each "auto"
     unless set by hand: {"below_on", "below", "gap_on", "gap"} for save_potion_timing."""
     below, gap = p.get(kind + "_below", "auto"), p.get(kind + "_cooldown", "auto")
     auto_below, auto_gap = below in (None, "", "auto"), gap in (None, "", "auto")
+    when_box, time_box = POTION_BOXES[kind.removeprefix("pet_")]
     below_on, below_ctrl = f.optional(
-        _("Set when to drink myself"), not auto_below, _("Drink below (%):"), 80 if auto_below else below, 1, 99)
+        _(when_box), not auto_below, _("Drink below (%):"), 80 if auto_below else below, 1, 99)
     gap_on, gap_ctrl = f.optional(
-        _("Set the time between potions myself"), not auto_gap, _("Time between potions (seconds):"),
+        _(time_box), not auto_gap, _("Time between potions (seconds):"),
         3 if auto_gap else gap, 0.5, 120, decimal=True)
     return {"below_on": below_on, "below": below_ctrl, "gap_on": gap_on, "gap": gap_ctrl}
 
@@ -147,7 +170,7 @@ def pet_care(panel: wx.Window, box: wx.Sizer, p: dict[str, Any]) -> PetCare:
     f = group(panel, box, _("Pet food"))
     food = p.get("pet_food_below", 70)
     food_on, food_below = f.optional(
-        _("Feed the pet a Rice Roll"), bool(food), _("When its amiability is below:"), food or 70, 1, 99)
+        _("&Feed the pet a Rice Roll"), bool(food), _("When its amiability is below:"), food or 70, 1, 99)
     return {"pet_heal": pet_heal, "pet_heal_below": pet_heal_below, "potions": potions, "food_on": food_on,
             "food_below": food_below}
 
@@ -201,7 +224,7 @@ def pull_label(p: dict[str, Any]) -> str:
     attack range (Bot.reach: just inside the base attack's range, or the range set by hand), so 0
     is "fire from there", not "walk into melee" as the old wording read."""
     r = p.get("attack_range", "auto")
-    if isinstance(r, (int, float)) and r != 5.0:
+    if isinstance(r, (int, float)) and r > 0:
         return _("Open fire up to this many tiles &early, beyond the {reach} tiles set above, while a monster "
                  "comes at you (0: wait until it is within {reach}):", reach=_tiles(r))
     scanned: dict[str, Any] = p.get("scan") or {}
@@ -277,13 +300,14 @@ class ProfileDialog(Dialog):
         pk = p["pk_mode"] + 1 if p.get("set_modes") else 0
         self.pk_mode = f.choice(_("&PK mode:"), [_("Leave as it is")] + [_(n) for n in PK_MODE_LABELS],
                                 pk if 0 <= pk <= len(settings.PK_MODES) else 0)
-        self.fight_back = f.check(_("Fight &back when attacked while travelling"), p["fight_back"])
+        self.fight_back = f.check(_("Fight &back when attacked while walking (on a trip or to a monster)"),
+                                  p["fight_back"])
         self.nearest_monster = f.check(_("Always fight the &nearest monster (off: melee picks a calm one beside a pack)"),
                                        p.get("nearest_monster", True))
-        self.fight_locked = f.check(_("Fight monsters another player is &already killing"),
+        self.fight_locked = f.check(_("Fight monsters another player is already killing"),
                                     p.get("fight_locked", False))
         self.shoot_while_walking = f.check(
-            _("&Shoot monsters in reach while walking to the next one (a character that fights from afar)"),
+            _("Shoot monsters in reach while walking to the ne&xt one (a character that fights from afar)"),
             p.get("shoot_while_walking", False))
         self.skills_by_slot = f.check(_("Press s&kills through the game, not the keyboard"),
                                       p.get("skills_by_slot", True))
@@ -299,8 +323,8 @@ class ProfileDialog(Dialog):
         f = group(panel, box, _("Death"))
         self.crystals = f.check(_("Revive on the spot with &Resurrection Crystals"), p["use_resurrection_crystal"])
         self.death_stop, self.max_deaths = f.optional(
-            _("Stop after too many &deaths"), p.get("stop_on_deaths", True) and p["max_deaths"] > 0,
-            _("Deaths before stopping:"), max(1, p["max_deaths"]), 1, 999)
+            _("Stop at a &death number I choose"), p.get("stop_on_deaths", True) and p["max_deaths"] > 0,
+            _("Stop at death number:"), max(1, p["max_deaths"]), 1, 999)
         f = group(panel, box, _("Low HP"))
         now = 2 if p.get("flee_on_panic", False) else 1 if p["stop_on_panic"] else 0
         self.panic = f.choice(_("When HP stays &low:"), [
@@ -319,11 +343,16 @@ class ProfileDialog(Dialog):
         self.corpse_skill, self.corpse_vitality = f.optional(
             _("&Harvest the monsters we kill with the learned Draw Blood, Skinning or Cut Flesh"),
             p.get("corpse_skill", False),
-            _("Stop when &Vitality is down to (0: until it runs out):"), p.get("corpse_keep_vitality", 0), 0, 100)
-        self.corpse_walk = f.check(_("Walk up to corpses further off, up to 20 steps awa&y (off: only the ones "
-                                     "within 4.5 steps of where the fight ended)"), p.get("corpse_walk", True))
-        self.corpse_all = f.check(_("Harvest every fresh corpse in sight, not &just our kills (ours first, up to 8 "
-                                    "others after each kill)"), p.get("corpse_all", False))
+            _("&Stop when Vitality is down to (0: until it runs out):"), p.get("corpse_keep_vitality", 0), 0, 100)
+        # (the numbers are the engine's own: they can't drift from what the bot does)
+        self.corpse_walk = f.check(
+            _("Walk up to corpses further off, up to {reach} steps awa&y and {steps} steps of walking (off: only "
+              "those within {near} steps of where the fight ended)", reach="%g" % corpses.WALK_REACH,
+              steps="%g" % corpses.WALK_STEPS, near="%g" % corpses.REACH), p.get("corpse_walk", True))
+        self.corpse_all = f.check(
+            _("Harvest every fresh corpse in sight, not &just our kills (ours first; others only within {reach} "
+              "steps, up to {most} after each kill)", reach="%g" % corpses.OTHERS_REACH,
+              most="%g" % corpses.OTHERS_MOST), p.get("corpse_all", False))
 
         def corpse_on(_e: object = None) -> None:
             on = self.corpse_skill.GetValue()
@@ -353,7 +382,7 @@ class ProfileDialog(Dialog):
             max(1, int(p.get("level_keep_xp", 100000) or 100000)), 1, settings.LEVEL_KEEP_MOST)
         f = group(panel, box, _("Gear"))
         self.repair = f.check(_("Repair &gear with toolboxes from the bag"), p.get("repair_with", "toolbox") != "off")
-        self.gear_stop = f.check(_("Stop if broken gear ca&n't be repaired"), p.get("stop_when_gear_broken", True))
+        self.gear_stop = f.check(_("Stop if broken gear can't be repaired"), p.get("stop_when_gear_broken", True))
 
     def bosses_page(self, nb: wx.Notebook) -> None:
         """The Bosses tab (engine/bosses.py): the steps kept from a boss, what to do about one that
@@ -422,12 +451,14 @@ class ProfileDialog(Dialog):
             choice = f.choice(_("&HP potion:") if kind == "hp" else _("M&P potion:"), [""])
             if kind == "hp":
                 self.heal_skill = f.check(_("Heal with the class's o&wn heal skill (Sorceress, Priest); "
-                                            "red potions only under half HP"), p.get("heal_with_skill", True))
-            about = f.readonly(_("Plan:"), lines=2)
+                                            "red potions only below the HP set in Advanced, Low HP"),
+                                          p.get("heal_with_skill", True))
+            about = f.readonly(_("Plan:"), lines=4 if kind == "hp" else 2)      # (HP's has the heal skill's sentence too)
             self.potion_ui[kind] = {"choice": choice, "about": about, "values": []}
             choice.Bind(wx.EVT_CHOICE, self.potion_shower(kind))
         f = group(panel, box, _("Running out"))
-        self.potions_out = f.check(_("Stop when the potions run &out (unless a restock rule brings more)"),
+        self.potions_out = f.check(_("Stop when the potions run &out (not red ones for a class that heals with its "
+                                     "own skill, nor while a restock rule brings more)"),
                                    p.get("stop_when_out_of_potions", True))
         f = group(panel, box, _("Checking vitals"))
         self.health_only_in_combat = f.check(
@@ -439,12 +470,19 @@ class ProfileDialog(Dialog):
         p = self.p
         panel, box = page(nb, _("Travel and pets"))
         f = group(panel, box, _("Travel"))
-        self.speed_beast = f.choice(_("&Travel on fusion beast:"), [""])
-        self.end_hearth = f.check(_("End the run with the &hearthstone"), p.get("end_with_hearthstone", True))
+        self.speed_beast = f.choice(_("&Travel on fusion beast (None: Walk to and poisoned ground still ride):"), [""])
+        self.end_hearth = f.check(_("To end on a map without monsters, go home with the &hearthstone first (off: walk "
+                                    "there)"), p.get("end_with_hearthstone", True))
         self.pet_list = labeled(panel, box, _("P&ets (ticked ones come out, first ready one first):"),
                                 lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         buttons(panel, box, (_("Move &up"), lambda e: self.move_pet(-1)),
                 (_("Move &down"), lambda e: self.move_pet(1)))
+        # the keys and the menu every list has: Alt+Up and Alt+Down move a pet (Space ticks it, as a list of
+        # check boxes does; Enter stays the window's own)
+        self.pet_gestures = ListGestures(self.pet_list, [
+            Act("up", _("Move &up"), lambda: self.move_pet(-1)),
+            Act("down", _("Move &down"), lambda: self.move_pet(1)),
+        ], size=lambda: len(self.pets))
         f = Form(panel)
         self.pet_recall = f.check(_("Put the pet &away when the run ends"), p["pet_recall_at_end"])
         box.Add(f.grid, 0, wx.TOP, 10)
@@ -461,14 +499,14 @@ class ProfileDialog(Dialog):
         note.Wrap(600)
         box.Add(note, 0, wx.BOTTOM, 8)
         f = Form(panel)
-        self.farm_talents = f.check(_("&Change the talents for farming, at the nearest talent master before the "
-                                      "run sets out"), p.get("farm_talents", False))
+        self.farm_talents = f.check(_("&Change the talents for farming, at the nearest talent master, before a "
+                                      "plan or script that farms sets out"), p.get("farm_talents", False))
         box.Add(f.grid, 0, wx.BOTTOM, CONTROL_GAP)
         self.farm_talent_list = labeled(panel, box, _("Talents to &farm with:"),
                                         lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         f = Form(panel)
-        self.talents_back = f.check(_("Put the &usual talents back when the run ends in a town with a talent "
-                                      "master (no trip for it)"), p.get("talents_back", False))
+        self.talents_back = f.check(_("Put the &usual talents back when the run ends by itself in a town with a "
+                                      "talent master (no trip for it)"), p.get("talents_back", False))
         box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, CONTROL_GAP)
         self.usual_talent_list = labeled(panel, box, _("U&sual talents:"),
                                          lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
@@ -521,6 +559,7 @@ class ProfileDialog(Dialog):
                 box.Check(i, n in on)
 
     def talents_unknown(self) -> None:
+        show_control(self.farm_talent_list)
         error(self, _("The talents aren't known yet: log in to this character in the game and press Scan now "
                       "on the Overview page."))
 
@@ -538,13 +577,13 @@ class ProfileDialog(Dialog):
         note.Wrap(600)
         box.Add(note, 0, wx.BOTTOM, 8)
         f = Form(panel)
-        self.farm_medals = f.check(_("&Change the medals for farming, before the run sets out (the medals not "
-                                     "ticked come off)"), p.get("farm_medals", False))
+        self.farm_medals = f.check(_("&Change the medals for farming, before a plan or script that farms sets out "
+                                     "(the medals not ticked come off)"), p.get("farm_medals", False))
         box.Add(f.grid, 0, wx.BOTTOM, CONTROL_GAP)
         self.farm_medal_list = labeled(panel, box, _("Medals to &farm with:"),
                                        lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         f = Form(panel)
-        self.medals_back = f.check(_("Put the &usual medals back on when the run ends, wherever it ends"),
+        self.medals_back = f.check(_("Put the &usual medals back on when the run ends by itself, wherever it ends"),
                                    p.get("medals_back", False))
         box.Add(f.grid, 0, wx.TOP | wx.BOTTOM, CONTROL_GAP)
         self.usual_medal_list = labeled(panel, box, _("U&sual medals:"),
@@ -610,8 +649,10 @@ class ProfileDialog(Dialog):
     def medals_unknown(self) -> None:
         scan_now: dict[str, Any] = self.p.get("scan") or {}
         if "medals" in scan_now:         # scanned since medals are read: there are none
+            show_control(self.farm_medal_list)
             error(self, _("The last scan found no medal on this character, worn or in the bag."))
             return
+        show_control(self.farm_medal_list)
         error(self, _("The medals aren't known yet: log in to this character in the game and press Scan now "
                       "on the Overview page."))
 
@@ -646,7 +687,7 @@ class ProfileDialog(Dialog):
             editor = SequenceEditor(child, cfg, keyboard_names=tuple(keyboard.names(self.p)))
             self.trigger_editors[stage] = editor
             body.Add(editor, 1, wx.EXPAND)
-        note = wx.StaticText(panel, label=_("Actions run from top to bottom. A failed DETERMINISTIC Before action also prevents farming. After runs automatically only when farming ends by itself."))
+        note = wx.StaticText(panel, label=_("Actions run from top to bottom. A Before action that must succeed also prevents farming when it fails. After runs automatically only when farming ends by itself."))
         note.Wrap(600)
         box.Add(note, 0, wx.TOP, 8)
 
@@ -728,7 +769,7 @@ class ProfileDialog(Dialog):
             labels = [_("The best one on my hotkeys")]
             for n in names:
                 where = (_("key {key}", key=", ".join(k for k in have[n] if k)) if n in have
-                         else _("bag only, used between fights"))
+                         else _("in the bag, not on a hotkey"))
                 labels.append(_("{item} ({count}, {where})", item=n, count=bag.get(n, 0), where=where))
             ui["choice"].Set(labels)
             ui["choice"].SetSelection(ui["values"].index(want) if want in ui["values"] else 0)
@@ -765,6 +806,9 @@ class ProfileDialog(Dialog):
         if inf and top and custom in (None, "", "auto"):
             text += " " + _("With your {top} max HP that is below {pct}%.", top=top,
                             pct="%.0f" % potions.mark(inf, top))
+        if kind == "hp":      # (a class with a heal skill of its own drinks red potions on a different mark)
+            text += " " + _("With the heal skill box above ticked, a class that has one drinks red potions only "
+                            "below the HP set in Advanced, Low HP.")
         ui["about"].ChangeValue(text)
 
     def show_pets(self, select: int = 0) -> None:
@@ -794,6 +838,7 @@ class ProfileDialog(Dialog):
         if pid is None:
             error(self, _("{name} isn't logged in to a game that has the agent.", name=settings.profile_display(self.character)))
             return
+        speech.speak(_("Reading the game..."), interrupt=True)     # the window waits for the game meanwhile
         try:
             with wx.BusyCursor(), AgentLink(pid=pid, timeout=5) as a:
                 s = scan.scan(a, self.game_folder)
@@ -802,11 +847,26 @@ class ProfileDialog(Dialog):
             return
         self.read_pets()
         self.p["pets"] = self.pets
+        self.read_choices()
         scan.apply(self.p, s)
         self.fill_from_scan()
         info(self, _("Scan complete."))
 
+    def read_choices(self) -> None:
+        """The mount, battle beast and potion choices as the window shows them, into the profile (not saved):
+        fill_from_scan shows the profile's again, so a choice made since the window opened has to be in it."""
+        p = self.p
+        p["speed_beast"] = self.speed_values[max(0, self.speed_beast.GetSelection())]
+        p["fight_beast"] = self.fight_values[max(0, self.fight_beast.GetSelection())]
+        for kind, ui in self.potion_ui.items():
+            p[kind + "_potion"] = ui["values"][max(0, ui["choice"].GetSelection())]
+
     def on_advanced(self, _evt: wx.Event) -> None:
+        try:
+            save_pet_care(self.p, self.pet_care)      # Advanced shows the profile: what is typed here, not saved yet, too
+        except ValueError as e:
+            error(self, str(e))
+            return
         with AdvancedDialog(self, self.character, self.p, self.game_folder) as d:
             if d.ShowModal() == wx.ID_OK:
                 for kind in ("hp", "mp"):
@@ -847,12 +907,15 @@ class ProfileDialog(Dialog):
     def copy_parts(self, theirs: dict[str, Any], parts: Sequence[str], replace: bool, with_skills: bool) -> list[str]:
         """Put the other character's parts into this window (not saved), and say what changed."""
         lines: list[str] = []
+        # both lists are worked out before either is replaced: a list that can't be read (a ValueError)
+        # leaves the window as it was, not half copied
+        mine = dict(self.p, trigger_sequences={s: e.value() for s, e in self.trigger_editors.items()})
+        worked = {stage: profilecopy.steps(mine, theirs, stage, replace) for stage in triggers.STAGES if stage in parts}
         for stage in triggers.STAGES:
-            if stage not in parts:
+            if stage not in worked:
                 continue
             editor = self.trigger_editors[stage]
-            mine = dict(self.p, trigger_sequences={s: e.value() for s, e in self.trigger_editors.items()})
-            editor.rows, added, same = profilecopy.steps(mine, theirs, stage, replace)
+            editor.rows, added, same = worked[stage]
             editor.fill()
             if stage == "before":
                 self.skip_before.SetValue(bool(theirs.get("skip_before_on_farm", self.skip_before.GetValue())))
@@ -861,12 +924,12 @@ class ProfileDialog(Dialog):
         if "fighting" in parts:
             self.p.update(profilecopy.fighting(theirs, with_skills))
             self.show_fighting()
-            lines.append(_("Fighting settings: set as theirs") if with_skills
-                         else _("Fighting settings: set as theirs, but not each skill's use"))
+            lines.append(_("Attack settings and skill use: set as theirs") if with_skills
+                         else _("Attack settings: set as theirs, but not each skill's use"))
         if "team" in parts:
             self.p.update(profilecopy.team(theirs))
             load_team(self.team_ui, self.p)
-            lines.append(_("Team settings: set as theirs"))
+            lines.append(_("Team settings: set as theirs (not Team Monster Hunting)"))
         return lines
 
     def show_fighting(self) -> None:
@@ -909,7 +972,6 @@ class ProfileDialog(Dialog):
         p["boss_notice_rooms"] = [room for room, box in self.boss_rooms if box.GetValue()]
         p["boss_notice_text"] = " ".join(self.boss_text.GetValue().split())
         p["game_speech"] = OWN_SPEECH[max(0, self.game_speech.GetSelection())]
-        p["respawn"] = "city"
         p["use_resurrection_crystal"] = self.crystals.GetValue()
         p["stop_on_deaths"] = self.death_stop.GetValue()
         p["max_deaths"] = self.max_deaths.GetValue()
@@ -930,15 +992,17 @@ class ProfileDialog(Dialog):
         p["repair_with"] = "toolbox" if self.repair.GetValue() else "off"
         p["stop_when_gear_broken"] = self.gear_stop.GetValue()
         for kind, ui in self.potion_ui.items():
-            p[kind + "_potion"] = ui["values"][max(0, ui["choice"].GetSelection())]
-            p[kind + "_key"] = "auto"          # the key follows the potion's hotkey slot
+            chosen = ui["values"][max(0, ui["choice"].GetSelection())]
+            if chosen != p.get(kind + "_potion"):
+                p[kind + "_key"] = "auto"      # another potion: its key is the one of its hotkey slot
+            p[kind + "_potion"] = chosen
         p["mp_use"] = self.mp_use.GetValue()
         p["heal_with_skill"] = self.heal_skill.GetValue()
         p["stop_when_out_of_potions"] = self.potions_out.GetValue()
         p["health_only_in_combat"] = self.health_only_in_combat.GetValue()
         p["speed_beast"] = self.speed_values[max(0, self.speed_beast.GetSelection())]
         p["end_with_hearthstone"] = self.end_hearth.GetValue()
-        p["trigger_sequences"] = {stage: editor.value() for stage, editor in self.trigger_editors.items()}
+        p["trigger_sequences"] = triggers.lists(self.p, {stage: editor.value() for stage, editor in self.trigger_editors.items()})
         p["skip_before_on_farm"] = self.skip_before.GetValue()
         self.read_pets()
         p["pets"] = self.pets
@@ -948,9 +1012,11 @@ class ProfileDialog(Dialog):
             self.talents_unknown()          # nothing to tick yet: a scan first
             return
         if self.farm_talents.GetValue() and not farm_talents:
+            show_control(self.farm_talent_list)
             error(self, _("Tick the talents to farm with on the Talents page, or untick Change the talents for farming."))
             return
         if self.farm_talents.GetValue() and self.talents_back.GetValue() and not usual_talents:
+            show_control(self.usual_talent_list)
             error(self, _("Tick the usual talents on the Talents page, or untick Put the usual talents back."))
             return
         farm_medals, usual_medals = self.ticked_medals(self.farm_medal_list), self.ticked_medals(self.usual_medal_list)
@@ -958,14 +1024,17 @@ class ProfileDialog(Dialog):
             self.medals_unknown()
             return
         if self.farm_medals.GetValue() and not farm_medals:
+            show_control(self.farm_medal_list)
             error(self, _("Tick the medals to farm with on the Medals page, or untick Change the medals for farming."))
             return
         here = {int(r["uid"]) for r in self.medal_rows if not r.get("missing")}
         if self.farm_medals.GetValue() and not any(int(r["uid"]) in here for r in farm_medals):
+            show_control(self.farm_medal_list)
             error(self, _("None of the medals ticked to farm with is in the bag any more: tick others on the Medals "
                           "page."))
             return
         if self.farm_medals.GetValue() and self.medals_back.GetValue() and not usual_medals:
+            show_control(self.usual_medal_list)
             error(self, _("Tick the usual medals on the Medals page, or untick Put the usual medals back on."))
             return
         p["farm_medals"] = self.farm_medals.GetValue()
@@ -996,6 +1065,9 @@ class AdvancedDialog(Dialog):
         self.game_folder = game_folder
         self.fighting_reset = False   # Reset the fighting settings was chosen (on_ok, ProfileDialog.show_fighting)
         self.keys = {k: get_key(profile, k) for k, _l in KEYS}
+        self.opened_keys = {k: (v or "").strip().lower() for k, v in self.keys.items()}      # (to tell what was typed)
+        self.opened_attack = [str(k).strip().lower() for k in profile["attack_keys"]]
+        self.read_keys: dict[str, Any] = {}      # what "Read keys from the game" gave, in profile_keys' shape
         root = wx.BoxSizer(wx.VERTICAL)
         nb = tabs(self)
         self.keys_page(nb)
@@ -1022,9 +1094,13 @@ class AdvancedDialog(Dialog):
             self.key_list.InsertItem(i, _(label))
             self.key_list.SetItem(i, 1, self.keys[k] or _("none"))
         select_row(self.key_list, 0)
-        self.key_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self.change_key())
         buttons(panel, box, (opens(_("&Change key")), lambda e: self.change_key()),
                 (_("&Read keys from the game"), self.on_read))
+        # the keys and the menu every list has: Enter and a double click change the key
+        self.key_gestures = ListGestures(self.key_list, [
+            Act("edit", _("&Change key"), lambda: self.change_key(), opens=True),
+            Act("", _("&Read keys from the game"), lambda: self.on_read(), needs_row=False),
+        ], size=lambda: len(KEYS))
         f = Form(panel)
         self.attack_keys = f.text(_("&Attack keys when skills can't be read:"), " ".join(self.p["attack_keys"]))
         self.menu_keys_retry = f.check(
@@ -1037,18 +1113,19 @@ class AdvancedDialog(Dialog):
         if i < 0:
             return
         k, label = KEYS[i]
-        with KeyDialog(self, _(label), self.keys[k]) as d:
+        with KeyDialog(self, _(label), self.keys[k], optional=k not in REQUIRED | ALWAYS_PRESSED) as d:
             if d.ShowModal() == wx.ID_OK:
                 self.keys[k] = d.value
-                self.key_list.SetItem(i, 1, d.value)
+                self.key_list.SetItem(i, 1, d.value or _("none"))
         self.key_list.SetFocus()
 
-    def on_read(self, _evt: wx.Event) -> None:
+    def on_read(self, _evt: wx.Event | None = None) -> None:
         binds = gamekeys.read(self.game_folder)
         if not binds:
             error(self, _("The game's key settings weren't found. Set the game folder in Settings first."))
             return
         got = gamekeys.profile_keys(binds)
+        self.read_keys.update(got)
         move, turn = got.get("move_keys"), got.get("target_keys")
         for d in ("up", "down", "left", "right"):
             if isinstance(move, dict):
@@ -1155,7 +1232,8 @@ class AdvancedDialog(Dialog):
         rng = p["attack_range"] if isinstance(p["attack_range"], (int, float)) else 0
         self.range_on, self.attack_range = f.optional(_("Set the attack &range myself"), bool(rng),
                                                       _("Range (tiles):"), rng or 3, 0.5, 30, decimal=True)
-        self.attack_gap = f.decimal(_("&Pause between attack keys (seconds):"), p["attack_gap"], 0.05, 5)
+        self.attack_gap = f.decimal(_("&Pause between attack keys when skills can't be read, or none is ready "
+                                      "(seconds):"), p["attack_gap"], 0.05, 5)
         self.pull = f.decimal(pull_label(p), p.get("pull_range", 0), 0, 15)
         self.fight_timeout = f.number(_("&Give up a fight after (seconds):"), p["fight_timeout"], 5, 600)
         self.no_damage = f.number(_("Give up when the enemy takes no &damage for (seconds):"),
@@ -1169,19 +1247,47 @@ class AdvancedDialog(Dialog):
         self.open_chests = f.check(_("&Open the chests that turn up while farming"), p.get("open_chests", True))
         hunt = p.get("chest_hunt_minutes", 5)
         self.hunt_on, self.hunt_minutes = f.optional(
-            _("Look for a chest the game announces on the map"), bool(hunt),
+            _("&Look for a chest the game announces on the map"), bool(hunt),
             _("Minutes to look for it:"), hunt or 5, 1, 30)
         no_kill = p.get("no_kill_minutes", 10)
         self.no_kill_on, self.no_kill = f.optional(
-            _("When nothing is killed for a while, try elsewhere, then stop"), bool(no_kill),
+            _("&When nothing is killed for a while, try elsewhere, then stop"), bool(no_kill),
             _("Minutes without a kill:"), no_kill or 10, 3, 120)
         self.target_mode = f.choice(_("&Target keys pick:"), [_(n) for n in TARGET_MODE_LABELS],
                                     pick(list(range(len(settings.TARGET_MODES))), p.get("target_mode"), 0))
+        self.zones_group(panel, box)
         f = group(panel, box, _("Walking"))
-        self.stuck = f.number(_("Stop after this many &stuck walks in a row:"), p["stuck_limit"], 1, 50)
+        self.stuck = f.number(_("Try every way out after this many &stuck walks in a row (stop only if none "
+                                "works):"), p["stuck_limit"], 1, 50)
         reset = wx.Button(panel, label=_("Reset the &fighting settings to their defaults"))
         reset.Bind(wx.EVT_BUTTON, lambda e: self.on_reset_fighting())
         box.Add(reset, 0, wx.TOP, 10)
+
+    def zones_group(self, panel: wx.Window, box: wx.Sizer) -> None:
+        """The box for farming inside the danger zones (engine/zonefarm) and the two fusion power
+        lines. Polson Wetland (engine/poisonmap) uses the lines too, with or without the box, so they
+        are never greyed out. (The reset button leaves all three as they are.)"""
+        p = self.p
+        f = group(panel, box, _("Danger zones and Polson Wetland"))
+        self.hazard_farm = f.check(
+            _("Farm inside poison, lava and fire &zones when protected (farming uses your fight fusion beast, never "
+              "a Swift; for Poison Swamp the Poison Immunity talent is enough; Walk to may then go into them "
+              "too)"), p.get("hazard_farm", False))
+        leave, back = zonefarm.own_lines(p)
+        self.hazard_exit = f.number(_("Leave a zone when fusion power drops to (under 10, at your own risk):"),
+                                    leave, zonefarm.EXIT_LEAST, zonefarm.EXIT_MOST)
+        self.hazard_back = f.number(_("Go back into a zone when fusion power is back to:"), back,
+                                    zonefarm.BACK_LEAST, zonefarm.BACK_MOST)
+
+    def save_zones(self) -> None:
+        """The danger zone choices into the profile (the lines also while unticked). A go back line
+        under 10 above the leave line is raised, and said."""
+        leave, back = self.hazard_exit.GetValue(), self.hazard_back.GetValue()
+        if back < leave + zonefarm.LINES_APART:
+            back = leave + zonefarm.LINES_APART
+            info(self, _("Go back value raised to {n}: it must be at least 10 above the leave value", n=back))
+        self.p["hazard_farm"] = self.hazard_farm.GetValue()
+        self.p["hazard_exit_power"], self.p["hazard_back_power"] = leave, back
 
     def health_page(self, nb: wx.Notebook) -> None:
         p = self.p
@@ -1203,16 +1309,18 @@ class AdvancedDialog(Dialog):
         p = self.p
         panel, box = page(nb, _("Travel"))
         f = group(panel, box, _("Getting there"))
-        self.prefer_walking = f.check(_("&Walk whenever the maps connect on foot"), p.get("prefer_walking", False))
-        self.use_transport = f.check(_("Use &cable cars and teleport circles"), p.get("use_transport", True))
-        self.use_airships = f.check(_("Use &airships (they may cost Arnebia)"), p.get("use_airships", True))
+        # (the labels of the boxes a route depends on are named in travel.py: the walking window's route
+        # notes quote them)
+        self.prefer_walking = f.check(_(travel.WALK_FIRST_BOX), p.get("prefer_walking", False))
+        self.use_transport = f.check(_(travel.CABLE_CARS_BOX), p.get("use_transport", True))
+        self.use_airships = f.check(_(travel.AIRSHIPS_BOX), p.get("use_airships", True))
         self.vip = f.check(_("I'm a &VIP (cable cars and airships are free)"), p.get("vip", False))
-        self.travel_items = f.check(_("Use &teleport stones and the hearthstone from the bag"),
-                                    p.get("use_travel_items", False))
-        self.teleport_skills = f.check(_("Use the class's teleport &skill (Mage, Elf)"),
-                                       p.get("use_teleport_skills", True))
+        # (the bot quotes this text when a stuck walk is kept from the hearthstone: travel.STONES_BOX)
+        self.travel_items = f.check(_(travel.STONES_BOX), p.get("use_travel_items", False))
+        self.teleport_skills = f.check(_(travel.SKILLS_BOX), p.get("use_teleport_skills", True))
         f = group(panel, box, _("Ending a run"))
-        self.end_safe = f.check(_("End on a map &without monsters"), p.get("end_safe", True))
+        self.end_safe = f.check(_("&End on a map without monsters when the run began in a dungeon, at an unread "
+                                  "place or where monsters spawn (off: stay where it stops)"), p.get("end_safe", True))
 
     def potions_page(self, nb: wx.Notebook) -> None:
         p = self.p
@@ -1231,16 +1339,18 @@ class AdvancedDialog(Dialog):
         f = group(panel, box, _("Going home"))
         self.hearth_item = f.text(_("&Hearthstone item:"), p["hearthstone_item"])
         f = group(panel, box, _("Reading the game"))
-        self.sheet_every = f.number(_("Open the character sheet every (seconds):"), p["sheet_every"], 10, 3600)
+        self.sheet_every = f.number(_("When the agent can't read the character sheet, open it every (seconds):"),
+                                    p["sheet_every"], 10, 3600)
         self.drop_tail = f.number(_("Drop time used after reaching safety (seconds):"),
                                   p.get("drop_tail_seconds", 300), 0, 1800)
         self.close_popups = f.check(_("&Close windows the game opens by itself"), p.get("close_popups", True))
         self.points_every = f.decimal(_("Read rage, marks or combos in fights every (seconds):"),
                                       p.get("points_every", 1.5), 0.5, 30)
-        self.mp_every = f.number(_("Read MP near the potion mark every (seconds):"), p.get("mp_check_every", 10), 2, 120)
+        self.mp_every = f.number(_("When the agent can't ask for HP and MP, read MP near the potion mark every "
+                                   "(seconds):"), p.get("mp_check_every", 10), 2, 120)
         f = group(panel, box, _("Bag"))
         self.only_this_run = f.check(_("Items with no rule: touch &only what this run picked up"),
-                                     p.get("only_this_run", True))
+                                     p.get("only_this_run", False))
         self.restock_every = f.number(_("Check the bag for restocking every (seconds):"),
                                       p.get("restock_check_every", 30), 5, 600)
 
@@ -1253,9 +1363,9 @@ class AdvancedDialog(Dialog):
         Kept only on Save."""
         if not ask(self, _("Put the fighting settings back to their defaults? The pause between attack keys, "
                            "the times and casts to give up a fight, the skill pressing, the attack range, the "
-                           "chase, the target keys, each skill's use, the fight readings, and the fighting boxes "
-                           "of the character window. Keys, bag, supplies and everything else stay as they are. "
-                           "Nothing is kept until you save."), _("Reset the fighting settings")):
+                           "chase, the Target keys pick choice, each skill's use, the fight readings, and the "
+                           "fighting boxes of the character window. Your keys, bag, supplies and everything else "
+                           "stay as they are. Nothing is kept until you save."), _("Reset the fighting settings")):
             return
         d = settings.PROFILE_DEFAULTS
         self.range_on.SetValue(False)
@@ -1280,17 +1390,50 @@ class AdvancedDialog(Dialog):
         self.fighting_reset = True
         info(self, _("The fighting settings are back to their defaults. Save to keep them."))
 
+    def note_typed_keys(self) -> None:
+        """Remember in the profile which key settings the player typed, so that a scan leaves them (the
+        game's keymap fills the others). A setting changed here and not the game's own key is typed; one
+        that now is the game's key (the last scan's, or Read keys from the game's) follows the game
+        again; one not touched keeps what it was."""
+        p = self.p
+        seen: dict[str, Any] = p.get("scan") or {}
+        game: dict[str, Any] = {**(seen.get("keys") or {}), **self.read_keys}
+        typed = scan.hand_keys(p)
+        changed = {key_setting(k) for k, _l in KEYS if (self.keys[k] or "").strip().lower() != self.opened_keys[k]}
+        for setting in {key_setting(k) for k, _l in KEYS}:
+            if setting in game and p.get(setting) == game[setting]:
+                typed.discard(setting)
+            elif setting in changed:
+                typed.add(setting)
+        first_page = scan.first_page_keys(p.get("scan") or {})
+        if first_page and p["attack_keys"] == first_page:
+            typed.discard("attack_keys")
+        elif p["attack_keys"] != self.opened_attack:
+            typed.add("attack_keys")
+        p["keys_by_hand"] = sorted(typed)
+
     def on_ok(self, _evt: wx.Event) -> None:
+        refilled: list[str] = []
+        for k, label in KEYS:
+            if k in ALWAYS_PRESSED and not (self.keys[k] or "").strip():
+                self.keys[k] = settings.PROFILE_DEFAULTS[k]      # the bot never presses an empty key
+                refilled.append(_("{action}: '{value}'", action=_(label), value=self.keys[k]))
+        if refilled:
+            info(self, _("These keys were empty and are back to their defaults:\n{items}", items="\n".join(refilled)))
         for k, label in KEYS:
             v = (self.keys[k] or "").strip().lower()
-            if (k in REQUIRED or v not in ("", "auto")) and not key_ok(v):
+            if (k in REQUIRED or k in ALWAYS_PRESSED or v not in ("", "auto")) and not key_ok(v):
+                show_control(self.key_list)
+                select_row(self.key_list, [name for name, _label in KEYS].index(k))
                 error(self, _("{action}: '{value}' isn't a key the bot can press.", action=_(label), value=v))
                 return
         attack = self.attack_keys.GetValue().split()
         if not attack or not all(key_ok(k) for k in attack):
+            show_control(self.attack_keys)
             error(self, _("Attack keys: enter keys separated by spaces, for example: j y . h"))
             return
         if not self.keys["hearthstone_key"].strip() and not self.hearth_item.GetValue().strip():
+            show_control(self.hearth_item)
             error(self, _("Enter the hearthstone item's name, or give it a hotkey."))
             return
         try:
@@ -1308,6 +1451,7 @@ class AdvancedDialog(Dialog):
         for k, _l in KEYS:
             set_key(p, k, (self.keys[k] or "").strip().lower())
         p["attack_keys"] = [k.lower() for k in attack]
+        self.note_typed_keys()
         p["menu_keys_retry"] = self.menu_keys_retry.GetValue()
         p["attack_gap"] = gap
         p["attack_range"] = rng if rng else "auto"
@@ -1352,6 +1496,7 @@ class AdvancedDialog(Dialog):
         p["sheet_every"] = self.sheet_every.GetValue()
         p["drop_tail_seconds"] = self.drop_tail.GetValue()
         p["close_popups"] = self.close_popups.GetValue()
+        self.save_zones()
         if self.fighting_reset:
             for key in MAIN_FIGHTING:      # the character window's own boxes (it shows them again)
                 p[key] = copy.deepcopy(settings.PROFILE_DEFAULTS[key])

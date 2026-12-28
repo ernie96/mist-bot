@@ -6,7 +6,7 @@ import threading
 
 import wx
 
-from ... import applog, jsonio, nearby, scan, settings, stats
+from ... import applog, jsonio, nearby, scan, settings, speech, stats
 from ...engine import logout
 from ...engine.runner import Run
 from ...errors import carry_on
@@ -21,6 +21,24 @@ UNAVAILABLE_RETRY = 15.0   # seconds between quiet checks of an agent that didn'
 NAMES_EVERY = 20.0         # seconds between readings of every game's character (keep_names)
 
 
+def _same_person(before: str, now: str) -> bool:
+    """Whether two keys of a game's row are the same character: the same key, the same name and id, or a
+    name-only key (no id known yet) and the key it was completed to."""
+    if before == now or settings.same_character(before, now):
+        return True
+    return settings.profile_name(before) == settings.profile_name(now) and not (
+        settings.profile_id(before) and settings.profile_id(now))
+
+
+def closing_game(frame: object, pid: int | None) -> bool:
+    """That game is being closed by force (its program is being ended), or was, and its run is still ending:
+    a second Shift+Delete or menu choice has nothing to do there, and the menu entry is greyed meanwhile."""
+    if pid is None:
+        return False
+    run = getattr(frame, "runs", {}).get(pid)
+    return pid in getattr(frame, "killing_games", ()) or bool(getattr(run, "closed_by_force", False))
+
+
 def _answers(pid: int) -> bool:
     """Whether this game's agent answers now: one short ping, no list rebuild."""
     try:
@@ -31,6 +49,8 @@ def _answers(pid: int) -> bool:
 
 
 class GamesMixin(FrameParts):
+    plan_for: str | None = None     # the character the Bot tab's plan choice was made for (pick_last_run)
+
     # ------------------------------------------------------------ game and status
     def selected_index(self) -> int | None:
         i = first_selected(self.game_list)
@@ -46,16 +66,28 @@ class GamesMixin(FrameParts):
             event.Skip()
             return
         if event.IsAutoRepeat() or self.destroyed:
+            return                  # (a key held down closes one game, not each game the selection passes on to)
+        # Delete asks first. Shift+Delete is a deliberate chord, by design: it doesn't ask, and it says what it did
+        # (_game_killed). The menu entry Force-close this game asks, as Delete does (see build_menu).
+        self.force_close_game(ask=modifiers == wx.MOD_NONE)
+
+    def force_close_game(self, ask: bool = False) -> None:
+        """Close the selected game: its program is ended, for a game that no longer answers. The Games list's
+        Delete and the menu entry Force-close this game (in the game's menu and in Game, or a key given to it) come
+        here with ask (a question first, answered No unless the player chooses Yes); Shift+Delete comes without.
+        When it is done, _game_killed says so."""
+        if self.destroyed:
             return
         index = self.selected_index()
         if index is None:
+            speech.speak(_("No game with the agent is running.") if not self.games else _("Select a game first."))
             return
         pid, profile, _where = self.games[index]
-        if pid in self.killing_games:
-            return
+        if closing_game(self, pid):
+            return                  # already on its way (or just done, its bot still ending): once is enough
         name = settings.profile_display(profile) if profile else _("Not logged in (process {pid})", pid=pid)
-        if modifiers == wx.MOD_NONE and wx.MessageBox(
-            _("Are you sure you want to kill this game?\n\n{name}", name=name), _("Kill game"),
+        if ask and wx.MessageBox(
+            _("Are you sure you want to close this game by force?\n\n{name}", name=name), _("Force-close game"),
             wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self,
         ) != wx.YES:
             return
@@ -63,23 +95,39 @@ class GamesMixin(FrameParts):
         if self.destroyed or not any(game[:2] == (pid, profile) for game in self.games):
             return
         self.killing_games.add(pid)
+        run = self.runs.get(pid)
+        if run is not None:
+            run.closed_by_force = True      # its own "stopped: lost the connection" isn't spoken: _game_killed says it
         try:
-            agentfix.close_then([pid], lambda left: self._game_killed(pid, name, left), force=True)
+            agentfix.close_then([pid], lambda left: self._game_killed(pid, name, left, run), force=True)
         except (OSError, RuntimeError) as e:
             carry_on(e, "starting the game termination worker")
-            self._game_killed(pid, name, [pid])
+            self._game_killed(pid, name, [pid], run)
 
-    def _game_killed(self, pid: int, name: str, left: list[int]) -> None:
+    def _game_killed(self, pid: int, name: str, left: list[int], run: Run | None = None) -> None:
+        """The close ended (left: the games it could not close). Said once, and only when it worked. The list is
+        made again first, and what NVDA is saying (the reading of the row that took the selection) is cut off
+        for the line, as the keys that move the selection do, so that it is heard; the bot of the game is
+        stopped after it ("Stopping"). The run's own "stopped: lost the connection" isn't spoken (closed_by_force)."""
         self.killing_games.discard(pid)
+        if run is not None and left:
+            run.closed_by_force = False     # the game is still there, or went by itself: the run speaks for itself
         if self.destroyed:
             return
         if left:
-            error(self, _("Couldn't kill {name}. It may have already closed.", name=name))
-        else:
-            if self.snap is not None and self.snap[0] == pid:
-                self.snap = None
-            self.stop(pid)
+            error(self, _("Couldn't close {name} by force. It may have already closed.", name=name))
+            self.refresh_games()
+            return
+        if self.snap is not None and self.snap[0] == pid:
+            self.snap = None
         self.refresh_games()
+        said = _("Game closed by force: {name}.", name=name)
+        speech.cancel()
+        self.say(said)
+        path = getattr(run, "log_path", None)
+        if run is not None and path is not None:
+            applog.character(path, said, who=run.character or "")      # (the character's own log: why it ended)
+        self.stop(pid)
 
     def selected_character(self) -> str | None:
         i = self.selected_index()
@@ -110,6 +158,28 @@ class GamesMixin(FrameParts):
                 if self.game_list.GetItemText(i, col) != text:
                     self.game_list.SetItem(i, col, text)
 
+    def sound_restore_failed(self, pid: int) -> None:
+        """The saved Sound Silencer list can't be applied to a game (called from the restore's worker)."""
+        who = self.game_name(pid)
+        self.say_later(_("The saved muted sounds couldn't be applied to {game}: its sounds may still play. Open the "
+                         "Sound Silencer to try again.", game=settings.profile_display(who) if who else _("game {pid}", pid=pid)))
+
+    def sound_put_back_failed(self, pid: int) -> None:
+        """A script muted sounds in a game and the saved list can't be put back after it (the restore's worker)."""
+        who = self.game_name(pid)
+        self.say_later(_("The sounds a script muted couldn't be put back on {game}: some may stay silent. Open the "
+                         "Sound Silencer and save to try again.", game=settings.profile_display(who) if who else _("game {pid}", pid=pid)))
+
+    def game_name(self, pid: int) -> str:
+        return next((name for game_pid, name, _where in self.games if game_pid == pid and name), "")
+
+    def say_later(self, text: str) -> None:
+        """Said by the window's own thread (the restore calls from a worker)."""
+        try:
+            wx.CallAfter(self.say, text)
+        except RuntimeError:            # the app is closing
+            pass
+
     def refresh_games(self) -> None:
         if self.destroyed:
             return
@@ -125,6 +195,8 @@ class GamesMixin(FrameParts):
         # port or secret, so poll() will immediately notice it again; a live game that was only
         # slow to answer is pinged again every UNAVAILABLE_RETRY seconds (poll), so it comes back.
         self.unavailable_agents = {pid: record for pid, record in advertised.items() if pid not in confirmed}
+        # a closed game's process id can come round again: nothing noted about it holds for the new one
+        self.forget_games(set(advertised) | set(self.runs))
         self.unavailable_checked = self.clock.time()
         # a game whose bot is still running stays in the list even if it didn't answer just now
         listed = {g[0] for g in self.games}
@@ -150,6 +222,8 @@ class GamesMixin(FrameParts):
         self.filling = False
         if self.selected_pid() != old:
             self.pick_last_run()
+        else:
+            self.follow_character()
         self.update_buttons()
         self.poll()
 
@@ -165,13 +239,28 @@ class GamesMixin(FrameParts):
 
     def pick_last_run(self) -> None:
         """Each character remembers what it ran last; choosing its game selects that again."""
+        who = self.selected_character()
+        self.plan_for = who
         if self.selected_pid() in self.runs:
             return
-        last = settings.last_run_of(self.s, self.selected_character())
+        last = settings.last_run_of(self.s, who)
         if last:
             want = saved_item(last)
             if want in self.items:
                 self.what.SetSelection(self.items.index(want))
+
+    def follow_character(self) -> None:
+        """Another character came into the selected game (Switch account): the plan it ran last is
+        proposed, as when its game is chosen. The first character after the login screen leaves the
+        player's own choice alone, and so does a poll that reads the same character again."""
+        who = self.selected_character()
+        if not who:
+            return
+        before = self.plan_for
+        if before is None:
+            self.plan_for = who
+        elif not _same_person(before, who):
+            self.pick_last_run()
 
     def snapshot(self, pid: int | None = None, max_age: float = SNAP_FRESH) -> dict[str, Any] | None:
         """A game's state (the selected game's unless pid is given), or None. Used by the poll, by
@@ -341,6 +430,7 @@ class GamesMixin(FrameParts):
         self.keep_messengers()
         self.keep_chats()
         if not self.games:
+            self.keep_silent()      # forgets the games that closed: no look at the window in front for a dead one
             self.show_status(activity=_("No game found. Start Mist World. (First time? File, Settings, Install.)"))
             return
         self.progress()
@@ -386,6 +476,7 @@ class GamesMixin(FrameParts):
         if not same or game[1] != profile or game[2] != s["map"]["name"]:     # logged in, changed map, switched character
             self.games[i] = (game[0], profile, s["map"]["name"])
             self.label_games()
+            self.follow_character()
             if profile:
                 stats.adopt_old_file(profile)   # logged in: its name-only results become its own
         elif game[1]:
@@ -429,14 +520,15 @@ class GamesMixin(FrameParts):
                 bits.append(_("{n} deaths", n=bot.deaths))
         return ", ".join(bits)
 
-    def auto_scan(self, name: str, pid: int | None = None) -> None:
+    def auto_scan(self, name: str, pid: int | None = None) -> Exception | None:
         """Scan a logged-in character into its profile when it has never been scanned or the scan
         is old: the player never has to type skills, potions, beasts or pets in. Blocking: the
-        poll calls auto_scan_async instead."""
+        poll calls auto_scan_async instead. What went wrong when the scan failed (it is tried again
+        in a minute), else None."""
         when: dict[str, float] = getattr(self, "scanned", {})
         self.scanned = when
         if self.clock.time() - when.get(name, 0) < scan.RESCAN_AFTER:
-            return
+            return None
         when[name] = self.clock.time()
         pid = self.selected_pid() if pid is None else pid
         try:
@@ -446,6 +538,8 @@ class GamesMixin(FrameParts):
             carry_on(e, "scanning a character")
             applog.write("auto-scan of %s failed: %r" % (name, e), "WARNING")
             when[name] = self.clock.time() - scan.RESCAN_AFTER + 60     # try again in a minute
+            return e
+        return None
 
     def auto_scan_async(self, name: str, pid: int) -> None:
         """The poll's scan, on a worker thread: the status keeps updating while it reads the game."""
@@ -472,5 +566,8 @@ class GamesMixin(FrameParts):
         self.scanned = getattr(self, "scanned", {})
         self.scanned.pop(name, None)
         with wx.BusyCursor():
-            self.auto_scan(name)
+            failed = self.auto_scan(name)
+        if failed is not None:      # the scan was tried and failed: never "scanned"
+            self.say(_("couldn't scan {name}: {err}", name=settings.profile_display(name), err=failed))
+            return
         self.say(_("{name} scanned.", name=settings.profile_display(name)))

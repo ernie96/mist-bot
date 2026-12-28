@@ -146,7 +146,7 @@ Farmer if it isn't open. A connection must know a secret the window writes at ea
 programs on this computer control Uncle Farmer (MCP)" is on; it is off by default. Raw agent
 commands (`agent_command`) need a second setting.
 
-There are 74 tools: the games and their live state, starting, stopping and pausing runs, scripts
+There are 89 tools: the games and their live state, starting, stopping and pausing runs, scripts
 and the Tools jobs, plans and scripts, character and app settings (checked against their types
 before saving), schedules, results, the log (numbered, so a caller can wait for new lines), chat,
 private messages, voice messages, team actions, the Sound Silencer, the agent, updates and closing.
@@ -160,6 +160,14 @@ For Claude Code:
 ```
 claude mcp add uncle-farmer -- "C:\path\to\UncleFarmer.exe" --mcp
 ```
+
+Agents on other computers can connect over http (Streamable HTTP, MCP versions 2024-11-05 to
+2026-07-28). `unclefarmer/webserver.py` listens on 127.0.0.1 only, port 8765 unless changed, behind
+something that gives it an https address, such as Tailscale Funnel. Sign-in is OAuth 2.1 with PKCE
+(`unclefarmer/webauth.py`: client registration, client metadata documents, refresh tokens), or the
+access key as a bearer token. It has its own switch in Settings, off by default, and some tools are
+refused there (`control.WEB_REFUSED`). The guide says how to set it up; `tests/test_web_mcp.py`
+tests it.
 
 ## How it works
 

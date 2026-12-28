@@ -95,9 +95,11 @@ class FakeHost:
         self.started: list[tuple[int, str | None]] = []
         self.stopped: list[int] = []
         self.errands: list[tuple[int, str, str]] = []
+        self.home_errands: list[bool] = []             # ... and whether each was a player's `home`
         self.follow_asks: list[tuple[int, str]] = []
         self.unfollow_asks: list[int] = []
         self.calls: list[tuple[object, tuple[object, ...]]] = []
+        self.speech_choices: list[tuple[int, str]] = []     # what the player chose by message, told to the window
         self.start_result = start_result
         self.errand_result: str | None = errand_result
         self.follow_result = follow_result
@@ -123,9 +125,13 @@ class FakeHost:
     def stop_bot(self, pid: int) -> None:
         self.stopped.append(pid)
 
+    def speech_chosen(self, pid: int, want: str) -> None:
+        self.speech_choices.append((pid, want))
+
     def errand_for(self, pid: int, text: str, title: str, tell: Callable[[str], None] | None = None,
-                   follows: str | None = None) -> str | None:
+                   follows: str | None = None, home: bool = False) -> str | None:
         self.errands.append((pid, text, title))
+        self.home_errands.append(home)
         return self.errand_result
 
     def follow_for(self, pid: int, leader: str, tell: Callable[[str], None] | None = None) -> str:
@@ -579,7 +585,7 @@ def test_cmd_today_empty_and_totals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(messages.stats, "short", stand_in(messages.stats.short, lambda r, drop=None: "S"))
     assert make().cmd_today(1, "Ann", "") == "Nothing today yet."
     run = types.SimpleNamespace(tally=types.SimpleNamespace(
-        results=lambda: [{"kills": 1, "kind": "farming"}, {"kind": "tool"}]))     # a job on the way: not farming
+        live_results=lambda: [{"kills": 1, "kind": "farming"}, {"kind": "tool"}]))     # a job on the way: not farming
     monkeypatch.setattr(messages.stats, "add_up",
                         stand_in(messages.stats.add_up, lambda results: {"runs": 2, "minutes": 90.5}))
     assert make(FakeHost(run=run)).cmd_today(1, "Ann", "") == "Today, 2 runs: S"
@@ -659,9 +665,37 @@ def test_cmd_mute_and_unmute() -> None:
     assert m.cmd_unmute(1, "Ann", "") == "Couldn't."
 
 
+def test_a_mute_or_unmute_by_message_is_the_player_s_choice() -> None:
+    """The window is told, as Ctrl+M and Ctrl+U tell it: a run that muted the game doesn't switch the
+    speech back on at its end against a mute the player sent."""
+    host = FakeHost()
+    m = make(host)
+    assert m.cmd_mute(1, "Ann", "") == "The game is quiet."
+    assert host.speech_choices == [(m.pid, "off")]
+    assert m.cmd_unmute(1, "Ann", "") == "The game talks again."
+    assert host.speech_choices == [(m.pid, "off"), (m.pid, "on")]
+
+
+def test_a_mute_the_game_refused_is_no_choice() -> None:
+    host = FakeHost()
+    m = make(host)
+    m.fake.speech_off_result = "no"
+    m.fake.speech_on_result = "no"
+    assert m.cmd_mute(1, "Ann", "") == "Couldn't." and m.cmd_unmute(1, "Ann", "") == "Couldn't."
+    assert host.speech_choices == []
+
+
+def test_a_window_without_the_choice_still_mutes() -> None:
+    """A host that has no speech_chosen (another front end) is not asked for it."""
+    host = FakeHost()
+    host.speech_chosen = None            # pyright: ignore[reportAttributeAccessIssue]
+    assert make(host).cmd_mute(1, "Ann", "") == "The game is quiet."
+
+
 def test_cmd_quit_closes_and_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     host = FakeHost(run=types.SimpleNamespace())
     m = make(host)
+    m.RUN_END_WAIT = 0.0                         # (this run is a stand-in that never ends)
     monkeypatch.setattr(m, "flush_now", stand_in(m.flush_now, lambda: None))
     assert m.cmd_quit(1, "Ann", "") is None
     assert host.stopped == [1]
@@ -697,6 +731,21 @@ def test_cmd_home_with_nothing_running_goes_where_the_last_farm_started(monkeypa
     m = make(host)
     assert m.cmd_home(1, "Ann", "") == "Going back to where farming started."
     assert host.errands and host.errands[-1][1] == "go 1503 at 40,60"
+    assert host.home_errands == [True]             # (it waits at the door of a poisoned map)
+
+
+def test_cmd_home_to_a_start_inside_a_danger_zone_goes_to_its_edge() -> None:
+    """A farm begun in the lava (walked out first): a message never sends the character back in."""
+    from unclefarmer import atlas
+    host = FakeHost(errand_result="")
+    host.farm_start_for = lambda pid: (5242, 48, 92)
+    m = make(host)
+    assert m.cmd_home(1, "Ann", "") == "Going back to where farming started, to the edge of lava lake."
+    words = host.errands[-1][1].split()
+    assert words[:3] == ["go", "5242", "at"]
+    x, y = (int(v) for v in words[3].split(","))
+    closed = atlas.model(5242)
+    assert closed.ok(x, y) and closed.in_zone(x, y) is None
 
 
 def test_cmd_home_raises_stopped_when_a_run_is_going(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -717,6 +766,18 @@ def test_cmd_home_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(m, "flush_now", stand_in(m.flush_now, lambda: None))
     assert m.cmd_home(1, "Ann", "") is None
     assert any(item[2] == "Home." for item in m.outbox)
+
+
+def test_cmd_home_with_the_stones_box_unticked_still_uses_the_hearthstone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trusted player asked for it by name: the stones box (routes and stuck walks) is no say in it."""
+    m = make()
+    tried: list[int] = []
+    bot = types.SimpleNamespace(go_home=lambda tries=1: tried.append(tries) or True, p={"use_travel_items": False})
+    m.idle_bot_ref = as_kind(Bot, bot)
+    monkeypatch.setattr(m, "idle_bot", stand_in(m.idle_bot, lambda: bot))
+    monkeypatch.setattr(m, "flush_now", stand_in(m.flush_now, lambda: None))
+    assert m.cmd_home(1, "Ann", "") is None
+    assert tried == [2] and any(item[2] == "Home." for item in m.outbox)
 
 
 def test_cmd_home_failure_and_not_logged_in(monkeypatch: pytest.MonkeyPatch) -> None:

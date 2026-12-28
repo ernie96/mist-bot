@@ -13,21 +13,27 @@ Every menu met is written to logs/dialogs.log so the unknown ones can be learned
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, cast
+from typing import Any, NamedTuple
 
-from .. import atlas, gamelang, jsonio as json, knowledge, paths, stats, travel
+from .. import applog, atlas, gamelang, jsonio as json, knowledge, paths, settings, stats, travel
 from ..clock import clock_for
-from ..i18n import _
-from . import bagrules, menus, teleskill
+from ..errors import carry_on
+from ..i18n import N_, _, label_name
+from . import bagrules, menus
 from .bot import CONFIRM, Bot, Stopped
+from .botparts.bag import NUMBERED_AGENT
+from .botparts.base import STOPPING, potion_kind
 from .botparts.dialogs import DialogsMixin, in_npc_talking_range
-from .botparts.travel import rides_free, ways_out
-from .transactions import InventoryTransaction
+from .botparts.travel import reading_of, ways_out
+from .transactions import BEGIN_TRIES, BEGIN_WAIT, InventoryTransaction
+from .transactions import counts as bag_counts
+from .tripplan import leaves_blind
 
 
 NUMBER_AGENT = 56
@@ -37,51 +43,241 @@ INPUT_POLL = 0.025
 
 def counts(b: Bot) -> dict[str, int]:
     """{item name (lower): count} from the bag, summed over its rows."""
-    out: dict[str, int] = {}
-    for r in b.bag_rows():
-        n = (r.get("name") or "").strip().lower()
-        out[n] = out.get(n, 0) + int(r.get("count") or 0)
-    return out
+    return bag_counts(b)
 
 
 START_TRIES = 5        # readings of the bag when farming starts, a second apart
 START_WAIT = 1.0
+KEPT_SHOWN = 6         # kinds of item one "kept in the bag" line names: it is read aloud
+TOOK_TRIES = 4         # readings of the bag that confirm a purchase or a withdrawal into the start ...
+TOOK_WAIT = 0.25       # ... this far apart
+
+Key = int | str        # what tells one item from another in the bag: its number (name: only an old agent)
+
+
+def numbered(b: Bot) -> bool:
+    """The bag's rows carry the game's own item numbers (bag_items: agent 9 and later)."""
+    return int(getattr(b, "agent_version", 0) or 0) >= NUMBERED_AGENT
+
+
+def start_fits(b: Bot, start: Mapping[Key, int]) -> bool:
+    """Whether a start of the bag saved by an earlier part of the run keys its items as this game's
+    agent does (numbers, or names for an agent older than 9). One saved with the other kind - the
+    agent was changed between - would find no item it knew, and count the whole bag as picked up."""
+    want = int if numbered(b) else str
+    return all(type(key) is want for key in start)
+
+
+def item_key(row: Mapping[str, Any], by_number: bool) -> Key | None:
+    """What tells this bag row's item from every other: the game's item number (`type`), never its
+    name - two items can share one, and the game words it by the language it runs in. by_number off
+    (an agent older than 9 sends no number): the name, lower case, is all there is. None: a row the
+    run can't follow - no number, or no name - which is never counted as picked up."""
+    if by_number:
+        number = row.get("type")
+        return number if type(number) is int and number > 0 else None
+    return str(row.get("name") or "").strip().lower() or None
+
+
+def bag_by_key(rows: Iterable[Mapping[str, Any]], by_number: bool) -> dict[Key, tuple[str, int]]:
+    """{item key: (its name as the game writes it, how many)} of bag rows. The rows of one item add up
+    (one item can fill two rows: restricted from trading, and not, or a stack past the game's own
+    limit); a row at 0, or with no count, is no row at all."""
+    out: dict[Key, tuple[str, int]] = {}
+    for row in rows:
+        key = item_key(row, by_number)
+        try:
+            count = int(row.get("count") or 0)
+        except (TypeError, ValueError):
+            continue
+        if key is None or count <= 0:
+            continue
+        name, held = out.get(key, (str(row.get("name") or "").strip(), 0))
+        out[key] = (name, held + count)
+    return out
+
+
+def _read_bag[T](b: Bot, read: Callable[[], T], tries: int, wait: float) -> T | None:
+    """read() until the game sends the bag - up to tries readings, wait seconds apart - else None.
+    An error reply used to read as an empty bag, and then everything in it counted as picked up this
+    run: a short drop or a login still loading at the start, and the rules sold, stored or threw
+    away what the player already had."""
+    for i in range(tries):
+        got = read()
+        if not getattr(b, "bag_unread", False):
+            return got
+        if i + 1 < tries:
+            b.sleep(wait)
+    return None
 
 
 def start_counts(b: Bot) -> dict[str, int] | None:
-    """The bag when farming starts (bag_start: what was ours before the run, never sold, stored or
-    thrown by a rule the player didn't choose), or None when the game sent no bag for START_TRIES
-    readings. An error reply used to read as an empty bag, and then everything in it counted as
-    picked up this run: a short drop or a login still loading at the start, and the rules sold,
-    stored or threw away what the player already had."""
-    for i in range(START_TRIES):
-        got = counts(b)
-        if not getattr(b, "bag_unread", False):
-            return got
-        if i + 1 < START_TRIES:
-            b.sleep(START_WAIT)
-    return None
+    """The bag by item name, when a tool starts (craftgear's own base), or None: the game sent none."""
+    return _read_bag(b, lambda: counts(b), START_TRIES, START_WAIT)
+
+
+def start_bag(b: Bot) -> dict[Key, int] | None:
+    """The bag when a run starts, by item key (bag_start: what was ours before the run, never sold,
+    stored or thrown by a rule the player didn't choose), or None when the game sent no bag for
+    START_TRIES readings."""
+    by_number = numbered(b)
+    return _read_bag(b, lambda: {k: n for k, (_name, n) in bag_by_key(b.bag_items(), by_number).items()},
+                     START_TRIES, START_WAIT)
 
 
 def note_bag_start(b: Bot) -> None:
     """bag_start, once a run: the bag as it is, or - the game sent none - empty with
     bag_start_unknown set, so that nothing in the bag counts as picked up (run_gains)."""
-    start = start_counts(b)
+    start = start_bag(b)
     if start is None:
         b.__dict__["bag_start_unknown"] = True
-        b.log(_("couldn't read the bag before farming: only the items you chose a rule for are sold, "
-                "stored or thrown away this run"), speak=True)
+        if b.p.get("only_this_run", False):      # (box unticked: everything is touched, nothing to warn of)
+            b.log(_("couldn't read the bag before farming: only the items you chose a rule for are sold, "
+                    "stored or thrown away this run"), speak=True)
     b.bag_start = start or {}
 
 
-def run_gains(b: Bot, bag: dict[str, int]) -> dict[str, int]:
-    """{item (lower): how many this run picked up} for bagrules.plan's only_this_run. Outside a run
-    (no bag_start: a tool such as Store items now) the whole bag counts, as before. A run whose
-    start couldn't be read (bag_start_unknown): nothing - only the rules the player chose apply."""
-    if getattr(b, "bag_start_unknown", False):
-        return {k.lower(): 0 for k in bag}
-    start: dict[str, Any] = getattr(b, "bag_start", None) or {}
-    return {k.lower(): v - start.get(k.lower(), 0) for k, v in bag.items()}
+def _start_again(b: Bot) -> bool:
+    """A start the game never sent is read once more the first time the run asks what it picked up,
+    when it has picked up nothing yet (no kill, no gathering cast): a game that was only loading
+    answers by then, and the run is not left unable to sell or store a thing. True: it has one now."""
+    if getattr(b, "bag_start_again", False) or getattr(b, "gather_casts", 0) or getattr(b, "kills", 0):
+        return False
+    b.__dict__["bag_start_again"] = True
+    start = start_bag(b)
+    if start is None:
+        return False
+    b.bag_start = start
+    b.__dict__["bag_start_unknown"] = False
+    return True
+
+
+def _gains(b: Bot) -> tuple[dict[str, int] | None, bool]:
+    """(what this run picked up, whether the bag could be read for it) - run_gains' answer and why."""
+    if getattr(b, "bag_start", None) is None:
+        return None, True
+    if getattr(b, "bag_start_unknown", False) and not _start_again(b):
+        return {}, True
+    start = b.bag_start or {}          # (_start_again may have given the run one just now)
+    rows = _read_bag(b, b.bag_items, BEGIN_TRIES, BEGIN_WAIT)
+    if rows is None:
+        return {}, False
+    out: dict[str, int] = {}
+    for key, (name, held) in bag_by_key(rows, numbered(b)).items():
+        got = held - start.get(key, 0)
+        if got > 0:
+            low = name.strip().lower()
+            out[low] = out.get(low, 0) + got
+    return out, True
+
+
+def run_gains(b: Bot) -> dict[str, int] | None:
+    """{item (lower case): how many of it this run picked up}, from the bag as it is now against the
+    bag the run began with, item by item by number: for bagrules.in_run. Three answers that are not
+    one another: None - no run noted a bag (a tool, a trigger list, a command you gave: the whole bag
+    counts, as for any request of yours); {} - the start was never read, or the bag can't be read
+    now: nothing is known to be the run's, and nothing is touched (a bag that can't be read is never
+    an empty one); else the items with something over what they began with. The start is never
+    lowered by what is used up, so a bag that reads empty while the game loads can't make the
+    player's own stock look picked up."""
+    return _gains(b)[0]
+
+
+def took_in(b: Bot, item: str, n: int) -> None:
+    """n of item reached the bag some way other than picking it up (bought, taken out of the
+    storehouse): stock the player chose to have, not what the run picked up - the start takes it in,
+    as far as the bag shows it now. Nothing is done with no start (a tool), an unknown one, or a bag
+    that can't be read just now; what the bag cannot confirm stays unprotected, never a run's
+    failure."""
+    if getattr(b, "bag_start", None) is None or n <= 0 or getattr(b, "bag_start_unknown", False):
+        return
+    want = item.strip().lower()
+    left = n
+    try:
+        for tries in range(TOOK_TRIES):         # (a purchase the game confirmed in words: the bag lags it)
+            rows = b.bag_items()
+            if not getattr(b, "bag_unread", False):
+                now = bag_by_key(rows, numbered(b))
+                fresh = dict(b.bag_start or {})     # (a copy: the thread that keeps the run's place reads the old one)
+                for key in sorted((k for k, (name, _held) in now.items() if name.strip().lower() == want), key=str):
+                    give = min(left, max(0, now[key][1] - fresh.get(key, 0)))
+                    if give > 0:
+                        fresh[key] = fresh.get(key, 0) + give
+                        left -= give
+                b.bag_start = fresh
+                if left <= 0:
+                    return
+            if tries + 1 < TOOK_TRIES:
+                b.sleep(TOOK_WAIT)
+    except STOPPING:         # (a stop, a death, a lost game: never carried on from)
+        raise
+    except Exception as e:
+        carry_on(e, "keeping what was bought or taken out from the run's pick-ups")
+
+
+def cut_to_run(b: Bot, items: Sequence[tuple[str, int]]) -> tuple[list[tuple[str, int]], list[tuple[str, int]], bool]:
+    """Of (item, how many) the bot is about to sell or store: (what the run may touch, what stays in the
+    bag, whether the bag could be read). With only_this_run (bagrules.in_run) an item the player set no
+    rule for is touched as far as the run picked it up, and the allowance is shared by an item's rows;
+    a rule the player chose is never cut, and needs no reading of the bag: the bag is read only when an
+    item with no rule of the player's is in the list (as bagrules.plan does), and then now - it changes
+    while a sale goes on. A bag that can't be read: the items with a rule of the player's pass whole, the
+    others are left alone (the third answer says so)."""
+    if not b.p.get("only_this_run", False):
+        return list(items), [], True
+    rules = [bagrules.rule(b.p, item) for item, _n in items]
+    if all(r["chosen"] for r in rules):
+        return list(items), [], True
+    gained, readable = _gains(b)
+    if gained is None:
+        return list(items), [], True
+    if not readable:
+        return [(item, n) for (item, n), r in zip(items, rules) if r["chosen"] and n > 0], [], False
+    left = dict(gained)
+    todo: list[tuple[str, int]] = []
+    held: list[tuple[str, int]] = []
+    for (item, n), r in zip(items, rules):
+        take = bagrules.in_run(b.p, r, item, n, left)
+        if not r["chosen"]:
+            low = item.strip().lower()
+            left[low] = max(0, left.get(low, 0) - take)
+        if take > 0:
+            todo.append((item, take))
+        if n > take:
+            held.append((item, n - take))
+    return todo, held, True
+
+
+def kept_in_bag(b: Bot, held: Sequence[tuple[str, int]]) -> None:
+    """Say what a sale or a deposit left in the bag because the run isn't known to have picked it up
+    (only_this_run), and what to do about it: once for each kind of item in a run - the first line of
+    the run aloud, the rest only written - so a bag that stays as it is never repeats itself."""
+    told: set[str] = b.__dict__.setdefault("kept_told", set())
+    fresh = [(item, n) for item, n in held if item.strip().lower() not in told]
+    if not fresh:
+        return
+    told.update(item.strip().lower() for item, _n in fresh)
+    shown = ["%d %s" % (n, item) for item, n in fresh[:KEPT_SHOWN]]
+    if len(fresh) > KEPT_SHOWN:
+        shown.append(_("and {n} more", n=len(fresh) - KEPT_SHOWN))
+    b.log(_("kept in the bag, as they have no rule and this run isn't known to have picked them up: {list}",
+            list=", ".join(shown)), speak=not b.__dict__.get("kept_said", False))
+    b.__dict__["kept_said"] = True
+    if not b.__dict__.get("kept_advised", False):
+        b.__dict__["kept_advised"] = True
+        b.log(_("to have these sold or stored too, put them on the \"{sell}\" or the \"{store}\" of the bag "
+                "manager, or untick \"{box}\"", sell=_("Sell list"), store=_("Storehouse list"),
+                box=label_name(_("Items with no rule: touch &only what this run picked up"))))
+
+
+def bag_unread_note(b: Bot) -> None:
+    """Say that the bag couldn't be read to tell what the run picked up (cut_to_run's third answer false):
+    only the items the player chose a rule for are sold or stored this time. Aloud the first time in a
+    run, only written after, so a game that keeps failing never repeats it by voice."""
+    first = not b.__dict__.get("unread_said", False)
+    b.__dict__["unread_said"] = True
+    b.log(_("couldn't read the bag just now: only the items you chose a rule for are sold or stored this time"),
+          speak=first)
 
 
 # The marks the client writes after an item's name in a list it builds itself, any of them
@@ -133,30 +329,20 @@ Planner = Callable[[int, tuple[float, float], int, tuple[float, float] | None], 
 def _planner(b: Bot) -> Planner:
     """Plans as this character's trips are planned (rides, VIP, travel items, teleport spells):
     (legs, cost), or (None, None) when there is no way."""
-    me = b.me()
-    rows = b.bag_rows()
-    purse = travel.arnebia_in(rows)
-    rides, off = travel.ride_rules(b.p, travel.own_level(me))
-    spells = teleskill.options(b)        # a Mage or an Elf teleports: a far city may be near
+    level = travel.own_level(b.me())
+    # what the trips themselves plan from (reading_of: the bag, the Arnebia in it, a Mage's or an Elf's
+    # teleport skill - a far city may be near -, the VIP fares, the rides the run was turned away from)
+    reading = reading_of(b)
 
     def plan(from_map: int, from_cell: tuple[float, float], to_map: int,
              to_cell: tuple[float, float] | None) -> tuple[list[dict[str, Any]] | None, float | None]:
-        legs, cost = travel.plan(from_map, from_cell, to_map, to_cell, with_cost=True,
-                                 transport=rides, vip=rides_free(b), avoid=off,
-                                 bag=rows if b.p.get("use_travel_items", False) else [],
-                                 hearth_home=b.p.get("hearth_home") or None, arnebia=purse, spells=spells)
+        # as the trips themselves are planned (the walk-first choice, the rides the level and the
+        # run's refusals leave out, VIP fares, stones): one place, travel.plan_for_profile
+        legs, cost = travel.plan_for_profile(b.p, from_map, from_cell, to_map, to_cell, too_high=set(reading.too_high),
+                                             bag=reading.rows, arnebia=reading.purse, spells=reading.spells,
+                                             vip=reading.vip, level=level, with_cost=True)
         return (None, None) if legs is None else (legs, cost)
     return plan
-
-
-def _leaves_blind(legs: Sequence[object]) -> bool:
-    """A plan that starts by leaving a map whose way out isn't known: the Action menu's "leave",
-    or a gang base's own exit (no destination in the map data)."""
-    first = legs[0] if legs else None
-    if not isinstance(first, Mapping):
-        return False
-    leg = cast("Mapping[str, Any]", first)
-    return leg.get("do") == "leave" or (leg.get("do") == "exit" and leg.get("dest") is None)
 
 
 def _blind_choice(b: Bot, rows: Sequence[Npc], plan: Planner) -> bool:
@@ -174,7 +360,7 @@ def _blind_choice(b: Bot, rows: Sequence[Npc], plan: Planner) -> bool:
         legs, _cost = plan(here, (me["x"], me["y"]), mid, (x, y + 1))
         if legs is None:
             continue
-        if not _leaves_blind(legs):
+        if not leaves_blind(legs):
             return False
         reached += 1
     return reached >= 2
@@ -332,8 +518,17 @@ def type_lines(b: Bot, lines: list[str]) -> bool:
     return wait_input(b, False)
 
 
+def drop_number_box(b: Bot) -> None:
+    """The "how many?" box was left open by a number that wasn't taken: close it with the game's own
+    Escape (typeesc, refused when no box is open), as the player would. An open box makes the game
+    drop every key the bot presses after it (reading.wait_keys_free leaves mode 3 alone, as it is
+    the bot's to type into), so the walk, the fights and the menus' Escape would all go unheard."""
+    b.a.send("typeesc")
+
+
 def type_number(b: Bot, n: int) -> bool:
-    """Answer the game's "how many?" box. True once it has taken the number."""
+    """Answer the game's "how many?" box. True once it has taken the number; when it hasn't, the
+    box is closed again (drop_number_box)."""
     if not wait_input(b, True):
         return False
     before = b.dialog()
@@ -343,9 +538,11 @@ def type_number(b: Bot, n: int) -> bool:
         answer = b.a.send("number %d" % int(n))
         if not answer.startswith("entered"):
             b.log(_("couldn't type into the game: {why}", why=answer), speak=True)
+            drop_number_box(b)
             return False
         if not wait_input(b, False):
             b.log(_("the game didn't take the number"), speak=True)
+            drop_number_box(b)
             return False
         wait_menu_change(b, before_menu, depth)
         return True
@@ -353,11 +550,13 @@ def type_number(b: Bot, n: int) -> bool:
     r = b.a.send("type %d" % int(n))
     if not r.startswith("typed"):
         b.log(_("couldn't type into the game: {why}", why=r), speak=True)
+        drop_number_box(b)
         return False
     b.sleep(0.2)
     b.a.send("typeenter")
     if not wait_input(b, False):
         b.log(_("the game didn't take the number"), speak=True)
+        drop_number_box(b)
         return False
     wait_menu_change(b, before_menu, depth)
     # some menus ask "are you sure?" after the number
@@ -391,6 +590,36 @@ def open_section(b: Bot, pattern: str, keys: bool = False) -> bool:
     return False
 
 
+SECTION_OPENED, SECTION_ABSENT, SECTION_SILENT = "opened", "absent", "silent"
+SECTION_ASKS = 3        # an NPC's second menu that doesn't come is asked for this many times in all
+SECTION_ASK_GAP = 2.0   # seconds the game is given before the NPC is spoken to again
+
+
+def open_section_asked(b: Bot, pattern: str, again: Callable[[], object], what: str) -> str:
+    """open_section, asked again when the game closed its menu and showed no sub-menu (seen live
+    2026-11-29: the next ask worked at once). SECTION_OPENED; SECTION_ABSENT when a menu is up that
+    has no such entry (the game's own answer: no second ask; a menu still showing the entry means
+    the choice went unheard, and is asked again); SECTION_SILENT when no menu came after
+    SECTION_ASKS asks (or the map changed meanwhile: never spoken to again from elsewhere). `again`
+    speaks to the NPC once more and leaves its first menu open."""
+    start = b.map_id()
+    for ask in range(SECTION_ASKS):
+        if open_section(b, pattern):
+            return SECTION_OPENED
+        shown = b.dialog()
+        top = shown.get("top")
+        if int(shown.get("open") or 0) and not (top and b.find_entry(top, pattern) is not None):
+            return SECTION_ABSENT       # a menu without that entry. With the entry still listed the
+                                        # game ignored the choice: that is a menu that didn't come
+        if ask + 1 >= SECTION_ASKS or b.map_id() != start:
+            break
+        b.log(_("the {what}'s menu didn't come - asking once more", what=what))
+        b.close_dialogs()
+        b.sleep(SECTION_ASK_GAP)
+        again()
+    return SECTION_SILENT
+
+
 # ---------------------------------------------------------------------------------------- errands
 def in_town(b: Bot, npcs: Sequence[Npc]) -> list[Npc]:
     """The NPCs of a restock trip's town (b.restock_town, a map id) - all of them outside a trip:
@@ -409,14 +638,17 @@ def withdraw(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
                 item=item))
         return 0
     visit(b, "storehouse", candidates=houses)
-    before = counts(b).get(item.lower(), 0)
+    transaction = InventoryTransaction.begin(b)         # the base is read here, after the trip
     try:
         if stock is not None:
             n = _restock_quantity(b, item, stock)
             if n <= 0:
                 return 0
-        if not open_section(b, r"^\s*item storage"):
-            b.log(_("the storehouse menu has no item storage"), speak=True)
+        opened = open_section_asked(b, r"^\s*item storage",
+                                    lambda: visit(b, "storehouse", candidates=houses), "storehouse")
+        if opened != SECTION_OPENED:
+            b.log(_("the storehouse menu has no item storage") if opened == SECTION_ABSENT
+                  else _("the storehouse didn't open its menu"), speak=True)
             return 0
         d = b.dialog()
         if b.find_entry(d["top"], item_pattern(item)) is None:
@@ -430,16 +662,16 @@ def withdraw(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
         b.close_dialogs()
     # the bag is given its moment, as for a deposit: counted at once, a withdrawal read "took 0"
     # and the farm loop's restock bought again what the storehouse had just handed over
-    transaction = InventoryTransaction({item.lower(): before})
     transaction.expect(item, ask)
     after = transaction.settle(b)
-    got = max(0, after.get(item.lower(), 0) - before)
+    got = transaction.gained(after, item)
     if stock is not None and got > 0:
         getattr(b, "storehouse_lacks", set[str]()).discard(item.lower())
     if got > 0:
         refused(b).clear()          # something came out: there may be room again
     b.log(_("took {n} {item} out of the storehouse", n=got, item=item))
     stats.moved(b, "withdrawn", item, got)
+    took_in(b, item, got)             # yours, not what the run picked up (only_this_run)
     if held is not None and held < n and got > 0:       # the rest is on another row
         got += withdraw(b, item, n - got, stock=stock)
     return got
@@ -482,11 +714,14 @@ def deposit(b: Bot, item: str, n: int | None=None) -> int:
         return 0
     n = have if n is None else min(n, have)
     visit(b, "storehouse")
-    from .chores import said_mark
+    transaction = InventoryTransaction.begin(b)         # the base is read here, after the trip: an
+    from .chores import said_mark                       # item drunk on the way is not "put" in
     since = said_mark(b)
     try:
-        if not open_section(b, r"^\s*deposit item"):
-            b.log(_("the storehouse menu has no deposit"), speak=True)
+        opened = open_section_asked(b, r"^\s*deposit item", lambda: visit(b, "storehouse"), "storehouse")
+        if opened != SECTION_OPENED:
+            b.log(_("the storehouse menu has no deposit") if opened == SECTION_ABSENT
+                  else _("the storehouse didn't open its menu"), speak=True)
             return 0
         held = row_count(b, item)
         ask = min(n, held) if held else n
@@ -497,9 +732,8 @@ def deposit(b: Bot, item: str, n: int | None=None) -> int:
     # The game takes the item out of the bag a moment after the menu closes: counted at once, a
     # deposit that worked read "put 0" and "the storehouse may be full" with room to spare, or a
     # stack of it already there. The bag is given that moment (as a withdrawal is).
-    transaction = InventoryTransaction({item.lower(): have})
     transaction.expect(item, -ask)
-    put = have - transaction.settle(b).get(item.lower(), 0)
+    put = transaction.lost(transaction.settle(b), item)
     if put <= 0 and _heard_full(b, since):
         refused(b).add(item.strip().lower())
         b.log(_("the storehouse is full: {item} has no place in it", item=item))
@@ -524,29 +758,32 @@ def _shop_key(npc: Npc) -> str:
     return "%d|%s" % (npc[0], npc[1].strip().lower())
 
 
+def _shops_path() -> str:
+    return os.path.join(paths.PROFILES, SHOPS_SEEN)
+
+
 def _shops_seen() -> dict[str, dict[str, Any]]:
-    try:
-        with open(os.path.join(paths.PROFILES, SHOPS_SEEN), encoding="utf-8") as f:
-            got = json.load(f)
-        return got if json.is_object(got) else {}
-    except (OSError, ValueError):
-        return {}
+    """The learned shops; a row that isn't an object (a file edited by hand, or written by another
+    version) is no note."""
+    return {k: v for k, v in json.read_object_or_empty(_shops_path()).items() if json.is_object(v)}
 
 
-def _save_shops_seen(seen: dict[str, dict[str, Any]]) -> None:
+def _update_shops(change: Callable[[dict[str, dict[str, Any]]], bool]) -> bool:
+    """Change the learned shops under the file's lock and save them atomically. A file that can't be
+    read just now isn't written over (what the bot learned stays in it); a broken one is kept
+    as .corrupt. False when nothing was saved."""
     try:
-        with open(os.path.join(paths.PROFILES, SHOPS_SEEN), "w", encoding="utf-8") as f:
-            json.dump(seen, f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+        return json.update_object(_shops_path(), change)
+    except OSError as e:
+        applog.write("couldn't keep what the shops showed (%s): %s" % (SHOPS_SEEN, e), "WARNING")
+        return False
 
 
 def note_shop(npc: Npc, item: str, sells: bool) -> None:
     """Remember that this shop's menu listed the item (or didn't). A menu that lists it also wipes
     out the misses counted against it (note_miss)."""
-    with _shops_lock:
-        seen = _shops_seen()
-        row = seen.setdefault(_shop_key(npc), {"sells": [], "lacks": []})
+    def change(seen: dict[str, dict[str, Any]]) -> bool:
+        row = _shop_row(seen, npc)
         want, other = ("sells", "lacks") if sells else ("lacks", "sells")
         name = item.strip().lower()
         drop = [other, "missed", "missed_twice"] if sells else [other]
@@ -557,7 +794,19 @@ def note_shop(npc: Npc, item: str, sells: bool) -> None:
             row["missed_at"].pop(name, None)
         if name not in row.setdefault(want, []):
             row[want].append(name)
-        _save_shops_seen(seen)
+        return True
+    with _shops_lock:
+        _update_shops(change)
+
+
+def _shop_row(seen: dict[str, dict[str, Any]], npc: Npc) -> dict[str, Any]:
+    """The shop's row in the learned shops (made when there is none, or when the file holds
+    something else than a row there)."""
+    key = _shop_key(npc)
+    row = seen.get(key)
+    if not json.is_object(row):
+        row = seen[key] = {"sells": [], "lacks": []}
+    return row
 
 
 # A town shop whose list has the item is taken off the list of shops for it only when its menu
@@ -588,24 +837,28 @@ def _written_off(row: dict[str, Any], name: str) -> bool:
 def note_miss(npc: Npc, item: str) -> int:
     """A listed shop's menu didn't show the item: count it. Returns the misses in a row so far
     (MISSES_TO_LACK or more: the shop is left out for it for MISS_FORGET, shops_for)."""
-    with _shops_lock:
-        seen = _shops_seen()
-        row = seen.setdefault(_shop_key(npc), {"sells": [], "lacks": []})
+    misses = 1
+
+    def change(seen: dict[str, dict[str, Any]]) -> bool:
+        nonlocal misses
+        row = _shop_row(seen, npc)
         name = item.strip().lower()
         once, twice = row.setdefault("missed", []), row.setdefault("missed_twice", [])
         if name in twice:
             _note_missed_at(row, name)      # written off again, from now (it had run out)
-            _save_shops_seen(seen)
-            return MISSES_TO_LACK
-        if name in once:
+            misses = MISSES_TO_LACK
+        elif name in once:
             row["missed"] = [x for x in once if x != name]
             twice.append(name)
             _note_missed_at(row, name)
-            _save_shops_seen(seen)
-            return MISSES_TO_LACK
-        once.append(name)
-        _save_shops_seen(seen)
-        return 1
+            misses = MISSES_TO_LACK
+        else:
+            once.append(name)
+            misses = 1
+        return True
+    with _shops_lock:
+        _update_shops(change)
+    return misses
 
 
 def listed_shop(npc: Npc, item: str) -> bool:
@@ -639,6 +892,7 @@ def shops_for(item: str) -> list[Npc]:
 
 
 LISTED, MISSING, STUCK = "listed", "missing", "stuck"
+UNCONFIRMED = "unconfirmed"     # _order: the item was chosen but the game didn't take the number
 
 
 def _buy_menu(b: Bot, item: str) -> str:
@@ -699,13 +953,14 @@ def _not_on_menu(b: Bot, shop: Npc, item: str) -> None:
 
 
 def _order(b: Bot, shop: Npc, item: str, n: int) -> str:
-    """With the shop's menu open: order n of item. LISTED when ordered; STUCK (its menu didn't
-    open its list) or MISSING (noted, _not_on_menu) when the next shop is to be tried."""
+    """With the shop's menu open: order n of item. LISTED when ordered; UNCONFIRMED when the game
+    didn't take the number (the bag says whether anything came: buy() waits for it, and only a
+    shop that gave nothing is followed by the next); STUCK (its menu didn't open its list) or
+    MISSING (noted, _not_on_menu) when the next shop is to be tried."""
     # a potion seller's verified list: the item by its index, no walk down the list
     if menus.pick(b, menus.POTION_SHOP, name=item) is not None:
         note_shop(shop, item, True)
-        type_number(b, n)
-        return LISTED
+        return LISTED if type_number(b, n) else UNCONFIRMED
     found = _buy_menu(b, item)
     if found == STUCK:
         b.log(_("{npc}'s menu didn't open its list - trying the next nearest shop", npc=shop[1]))
@@ -714,16 +969,20 @@ def _order(b: Bot, shop: Npc, item: str, n: int) -> str:
         _not_on_menu(b, shop, item)
         return MISSING
     note_shop(shop, item, True)
-    pick(b, item_pattern(item), n)
-    return LISTED
+    return LISTED if pick(b, item_pattern(item), n) else UNCONFIRMED
 
 
-def buy(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
+def buy(b: Bot, item: str, n: int, *, stock: int | None = None, keep: int = 0) -> int:
     """Buy n of item at the nearest shop that sells it: the shops seen selling it and every one of
     the kind that should (a potion seller, a grocer), nearest by travel first. Before, only the one
     shop whose menu the game data held was ever used - a Priest farming Flaming Mountain went to
     Giant Rock City for potions every time. A shop whose menu turns out not to list it is
-    remembered and the next nearest tried (BUY_TRIES). Returns how many arrived."""
+    remembered and the next nearest tried (BUY_TRIES). Returns how many arrived.
+
+    keep: the arnebia the purchase must leave in the bag (the reserve; _fill passes it for the
+    restock's potions). It is looked at before the walk and again at the shop, where the bag is read
+    anew, and cuts the number bought down to what the arnebia above it pays for - or to none, said.
+    0 (a script's own buy command, which is an order) buys as far as the arnebia goes."""
     shops = shops_for(item)
     if not shops:
         raise Stopped(_("I don't know which shop sells {item}", item=item))
@@ -732,12 +991,10 @@ def buy(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
         b.log(_("no shop in {map} sells {item} - not going to another town for it",
                 map=atlas.label(getattr(b, "restock_town", None) or 0), item=item), speak=True)
         return 0
-    have = counts(b)
-    before = have.get(item.lower(), 0)
-    if stock is None:
-        n = _affordable_quantity(b, item, n, have)
-        if n <= 0:
-            return 0
+    loud = stock is not None            # an explicit restock says it every time, the farm loop's once a run
+    n = _before_the_walk(b, item, n, stock, keep, loud)
+    if n <= 0:
+        return 0
     tried: list[Npc] = []
     silent: list[Npc] = []
     for _try in range(BUY_TRIES):
@@ -754,25 +1011,31 @@ def buy(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
             b.log(_("{npc} didn't answer ({why}) - trying the next nearest shop", npc=target[1], why=e))
             silent.append(target)
             continue
+        transaction = InventoryTransaction.begin(b)     # the base is read here, after the trip
         try:
-            if stock is not None:
-                n = _affordable_quantity(b, item, _restock_quantity(b, item, stock), counts(b))
-                if n <= 0:
-                    return 0
-                before = counts(b).get(item.lower(), 0)
+            n = _at_the_shop(b, item, n, stock, keep, transaction, loud)
+            if n <= 0:
+                return 0
             found = _order(b, target, item, n)
             if found == STUCK:
                 silent.append(target)       # like a shop that didn't answer: not noted, the next one
-            if found != LISTED:
+            if found not in (LISTED, UNCONFIRMED):
                 continue
         finally:
             b.close_dialogs()
-        transaction = InventoryTransaction({item.lower(): before})     # the bag catches up a moment later
-        transaction.expect(item, n)
+        transaction.expect(item, n)                     # the bag catches up a moment later
         after = transaction.settle(b)
-        got = after.get(item.lower(), 0) - before
+        got = transaction.gained(after, item)
+        if found == UNCONFIRMED and got <= 0 and not transaction.unread:
+            # the number didn't go in and nothing arrived: this shop took no order, the next may
+            b.log(_("{npc} took no order for {item} - trying the next nearest shop", npc=target[1], item=item))
+            silent.append(target)
+            continue
         b.log(_("bought {n} {item}", n=got, item=item))
         stats.moved(b, "bought", item, got)
+        if keep > 0 and got > 0 and not transaction.unread:
+            _check_reserve_kept(b, item, transaction.before, after, keep)
+        took_in(b, item, got)         # yours, not what the run picked up (only_this_run)
         return got
     if tried and silent == tried:
         # not "no shop lists it": none of them got to say (the restock says so and goes on)
@@ -781,8 +1044,83 @@ def buy(b: Bot, item: str, n: int, *, stock: int | None = None) -> int:
     return 0
 
 
-def _affordable_quantity(b: Bot, item: str, n: int, have: dict[str, int]) -> int:
-    """Apply the shop's existing currency limit to a requested quantity."""
+def _before_the_walk(b: Bot, item: str, n: int, stock: int | None, keep: int, loud: bool) -> int:
+    """How many to go and buy, looked at before the walk to a shop (0: none, no walk). Without a
+    stock (the farm loop's own restock) this is the one look at the money - read again a few times
+    when the game sends no bag, if a reserve is to be kept. With one, the count is made at the shop;
+    only a reserve already in the way, since an earlier line of the same trip spent what was above
+    it, is told before the walk (a bag that can't be read is left to the reading at the shop)."""
+    if stock is None:
+        if keep > 0:
+            base = InventoryTransaction.begin(b)
+            return _affordable_quantity(b, item, n, base.before, keep, unread=base.unread, loud=loud)
+        return _affordable_quantity(b, item, n, counts(b))
+    if keep > 0:
+        base = InventoryTransaction.begin(b)
+        if not base.unread and _affordable_quantity(b, item, 1, base.before, keep, loud=loud) <= 0:
+            return 0
+    return n
+
+
+def _at_the_shop(b: Bot, item: str, n: int, stock: int | None, keep: int,
+                 transaction: InventoryTransaction, loud: bool) -> int:
+    """How many to order, with the bag as it is at the shop (the base the purchase is checked
+    against): what is missing from the stock now, or - after a walk that cost a fare, or with money
+    spent since the first look - n again, each cut by the money and the reserve."""
+    if stock is not None:
+        return _affordable_quantity(b, item, _restock_quantity(b, item, stock), transaction.before,
+                                    keep, unread=transaction.unread, loud=loud)
+    if keep > 0:
+        return _affordable_quantity(b, item, n, transaction.before, keep, unread=transaction.unread, loud=loud)
+    return n
+
+
+def _affordable_quantity(b: Bot, item: str, n: int, have: dict[str, int], keep: int = 0, *,
+                         unread: bool = False, loud: bool = False) -> int:
+    """How many of the n asked for the arnebia in `have` pays for, keeping `keep` of it (the
+    reserve). Said when it is fewer: the shop's own limit (the money) in the log, and a reserve
+    that leaves none, or no way to tell, aloud - once a run for an item, every time when loud.
+
+    With no reserve the money alone limits it. With one:
+      - the bag couldn't be read (unread): none - what is above the reserve isn't known;
+      - no arnebia row in a bag that was read: as without a reserve (nothing is known to be spent,
+        as possible() takes it: a shop with no money to take simply takes no order);
+      - less arnebia than one piece costs: none, the money's own message (not the reserve's doing);
+      - else what the arnebia above the reserve pays for; an item with no known price is bought as
+        asked while there is anything above the reserve (it can't be counted without a price)."""
+    if n <= 0:
+        return n                    # nothing to buy (no room in the bag): nothing to say about money
+    if keep <= 0:
+        return _by_money(b, item, n, have)
+    if unread:
+        b.restock_unread = True
+        _say_reserve(b, item.strip().lower(),
+                     _("{item} not bought: your arnebia couldn't be read, so the reserve can't be kept", item=item),
+                     loud=loud)
+        return 0
+    money = have.get(stats.ARNEBIA)
+    if money is None:
+        return n
+    price = knowledge.unit_price(item)
+    if price and money < price:
+        return _by_money(b, item, n, have)
+    spare = money - keep
+    fits = spare // price if price else (n if spare > 0 else 0)
+    if fits >= n:
+        return n
+    _cut_notes(b).add(item.strip().lower())
+    if fits <= 0:
+        _say_reserve(b, item.strip().lower(),
+                     _("{item} not bought: the arnebia reserve would be used ({money} arnebia in the bag, "
+                       "{keep} kept)", item=item, money=money, keep=keep), loud=loud)
+        return 0
+    b.log(_("buying {n} {item}, not {want}: the rest would use the arnebia reserve ({keep} kept)",
+            n=fits, item=item, want=n, keep=keep))
+    return fits
+
+
+def _by_money(b: Bot, item: str, n: int, have: dict[str, int]) -> int:
+    """The shop's currency limit on a quantity: no more than the arnebia in the bag pays for."""
     price = knowledge.unit_price(item)
     money = have.get(stats.ARNEBIA)
     if price and money is not None and n * price > money:
@@ -797,20 +1135,46 @@ def _affordable_quantity(b: Bot, item: str, n: int, have: dict[str, int]) -> int
     return n
 
 
+def _check_reserve_kept(b: Bot, item: str, before: Mapping[str, int], after: Mapping[str, int], keep: int) -> None:
+    """After a purchase: the price the table gave may be an old one, and the shop's a dearer one. Said
+    (once a run for the item) when the bag's arnebia, which was at or above the reserve, is below it."""
+    had, left = before.get(stats.ARNEBIA), after.get(stats.ARNEBIA)
+    if had is not None and left is not None and had >= keep > left:
+        _say_reserve(b, "cost: " + item.strip().lower(),
+                     _("{item} cost more than expected: the arnebia reserve was used ({money} arnebia left, "
+                       "{keep} kept)", item=item, money=left, keep=keep), loud=False)
+
+
+class _Unchecked(int):
+    """The 0 of a sale that was made but could not be checked (the bag could not be read): it counts
+    as nothing sold, like any 0, yet the caller can tell it from a sale that did not happen."""
+
+
+UNCHECKED = _Unchecked(0)
+
+
 def sell(b: Bot, item: str, n: int | None=None) -> int:
     """Sell n (default: all) of item to an NPC the game has shown buying it (best price), or else
-    the kind of NPC that should."""
+    the kind of NPC that should. UNCHECKED (0) when the sale was made but the bag could not be read
+    to count it."""
     buyers = [t[:4] for t in sorted(knowledge.traders(item, "buy"),
                                     key=lambda t: (t[5] != "arnebia", -t[4]))]
     role = knowledge.buyer_role(item)
     if not buyers and role is None:
         raise Stopped(_("I don't know who buys {item}", item=item))
-    before = counts(b)
-    have = before.get(item.lower(), 0)
+    have = counts(b).get(item.lower(), 0)
     if have <= 0:
         return 0
     n = have if n is None else min(n, have)
     visit(b, role, candidates=buyers or None)
+    # the base is read here, after the trip: what was drunk or picked up on the way is not sold
+    transaction = InventoryTransaction.begin(b)
+    if not transaction.unread:
+        have = transaction.before.get(item.lower(), 0)
+        if have <= 0:
+            b.close_dialogs()
+            return 0
+        n = min(n, have)
     try:
         d = b.dialog()
         if not d.get("open") or not d.get("top") or b.find_entry(d["top"], item_pattern(item)) is None:
@@ -827,10 +1191,14 @@ def sell(b: Bot, item: str, n: int | None=None) -> int:
         b.close_dialogs()
     # the items leave the bag a moment after the menu closes: counted at once, a sale read "sold 0",
     # its money went to the next job, and the bag trip stored what had been sold
-    transaction = InventoryTransaction(before)
     transaction.expect(item, -ask)
     after = transaction.settle(b)
-    sold = have - after.get(item.lower(), 0)
+    if transaction.unread:
+        # the menu was used, so the items may well be gone: no number is made up, and the caller
+        # must not store or look elsewhere for what this may already have sold
+        b.log(_("could not check the sale of {item}: the bag could not be read", item=item), speak=True)
+        return UNCHECKED
+    sold = transaction.lost(after, item)
     if sold > 0:
         transaction.paid(b, after)     # the money comes in after the items go
     b.log(_("sold {n} {item}", n=sold, item=item))
@@ -908,11 +1276,11 @@ def _collection_kinds(b: Bot) -> tuple[str, ...]:
 
 
 def _sell_to_collection_buyer(b: Bot, role: str, candidates: Sequence[Npc],
-                              required: set[str] | None = None) -> InventoryTransaction:
-    transaction = InventoryTransaction.begin(b)
+                              required: set[str] | None = None, run_only: bool = False) -> InventoryTransaction:
     attempted: set[str] = set()
     npc = visit(b, role, candidates=candidates)
-    if not b.wait_dialog(3.0):
+    transaction = InventoryTransaction.begin(b)     # the base is read here, after the trip: the
+    if not b.wait_dialog(3.0):                      # arnebia of fights on the way is not the sale's
         if required is not None:
             raise Stopped(_("couldn't open the collection buyer's list"))
         return transaction
@@ -925,6 +1293,11 @@ def _sell_to_collection_buyer(b: Bot, role: str, candidates: Sequence[Npc],
                 break
             rows = buyer_rows(b)
         saleable = collection_left(b.p, rows)
+        if run_only:
+            saleable, held, readable = cut_to_run(b, saleable)
+            kept_in_bag(b, held)
+            if not readable:
+                bag_unread_note(b)       # (what the player chose a rule for is still in saleable, whole)
         if required is not None:
             required.update(item.lower() for item, _n in saleable)
         todo = [(item, n) for item, n in saleable if item.lower() not in attempted]
@@ -939,8 +1312,10 @@ def _sell_to_collection_buyer(b: Bot, role: str, candidates: Sequence[Npc],
     return transaction
 
 
-def _collection_remaining(b: Bot, bag: dict[str, int], items: set[str]) -> list[tuple[str, int]]:
-    return collection_left(b.p, [(bag.get(item, 0), item, 0) for item in sorted(items)])
+def _collection_remaining(b: Bot, bag: dict[str, int], items: set[str],
+                          run_only: bool = False) -> list[tuple[str, int]]:
+    left = collection_left(b.p, [(bag.get(item, 0), item, 0) for item in sorted(items)])
+    return cut_to_run(b, left)[0] if run_only else left
 
 
 def _is_known_noncollection(item: str, known_goods: set[str]) -> bool:
@@ -954,9 +1329,9 @@ def _is_known_noncollection(item: str, known_goods: set[str]) -> bool:
 
 
 def _collection_sale(b: Bot, kind: str, candidates: Sequence[Npc],
-                     required: set[str] | None) -> tuple[int, list[tuple[str, int]]]:
+                     required: set[str] | None, run_only: bool = False) -> tuple[int, list[tuple[str, int]]]:
     try:
-        transaction = _sell_to_collection_buyer(b, COLLECTION_BUYERS[kind], candidates, required)
+        transaction = _sell_to_collection_buyer(b, COLLECTION_BUYERS[kind], candidates, required, run_only)
     finally:
         b.close_dialogs()
     after = transaction.settle(b) if transaction.expected else transaction.before
@@ -971,15 +1346,21 @@ def _collection_sale(b: Bot, kind: str, candidates: Sequence[Npc],
         b.log(_("sold the {kind} for {n} arnebia", kind=_collection_word(kind), n=got), speak=True)
     if required is None:
         return got, []
-    remaining = _collection_remaining(b, counts(b), required)
+    remaining = _collection_remaining(b, counts(b), required, run_only)
     if remaining and not moved:
         raise Stopped(_("gathering items remain unsold: {items}", items=", ".join(f"{n} {item}" for item, n in remaining)))
     return got, remaining
 
 
-def sell_collection(b: Bot, kinds: tuple[str, ...] | None = None, *, require_empty: bool = False) -> int:
+def sell_collection(b: Bot, kinds: tuple[str, ...] | None = None, *, require_empty: bool = False,
+                    run_only: bool = False) -> int:
     """Sell the specified collection, or with no kind every kind in the bag (_collection_kinds: the
     character's own gathering kind's buyer first, then the other goods' buyers).
+
+    run_only (gathering's own sales): only what the run picked up, as far as only_this_run says
+    (cut_to_run) - an item you never set a rule for that was in the bag when the run began stays in
+    it. A sale you ask for yourself (Tools, a trigger list, a script, Buy collection) is the bag as
+    it is.
 
     The buyer lists the qualifying bag rows. Apply the bag manager's keep rules and count the
     arnebia received for verified sales. When a gathering trip requires a clear bag, skip confirmed
@@ -989,7 +1370,7 @@ def sell_collection(b: Bot, kinds: tuple[str, ...] | None = None, *, require_emp
     groups: dict[str, set[str]] = {}
     if require_empty:
         bag = counts(b)
-        candidates_in_bag = _collection_remaining(b, bag, set(bag) - {"arnebia", "gold coin"})
+        candidates_in_bag = _collection_remaining(b, bag, set(bag) - {"arnebia", "gold coin"}, run_only)
         if not candidates_in_bag:
             return 0
         groups = _collection_items(bag)
@@ -1020,7 +1401,7 @@ def sell_collection(b: Bot, kinds: tuple[str, ...] | None = None, *, require_emp
         for _attempt in range(60):
             if require_empty:
                 b.check()
-            got, remaining = _collection_sale(b, kind, candidates, required)
+            got, remaining = _collection_sale(b, kind, candidates, required, run_only)
             earned += got
             if not remaining:
                 break
@@ -1038,6 +1419,96 @@ Need = tuple[dict[str, Any], int, int]     # (restock rule, in the bag, wanted)
 
 
 RESTOCK_RETRY = 1800.0   # seconds before a restock that got nothing is tried again (or sooner: more arnebia)
+
+
+# --------------------------------------------------------------------------- the arnebia reserve
+def arnebia_reserve(b: Bot) -> int:
+    """The arnebia the player keeps: the profile's gem_keep_arnebia (20 000 unless set), the one
+    number the tools, the gang donation and the supply restock all read; never below 0. Read each
+    time, not remembered: a run's own override (the transfer's) is seen as it is. A value that is no
+    number (text, a flag, infinity) is the default, never an error in the farm loop."""
+    default = int(settings.PROFILE_DEFAULTS["gem_keep_arnebia"])
+    raw: Any = getattr(b, "p", {}).get("gem_keep_arnebia", default)
+    if isinstance(raw, bool):
+        return default
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def reserve_covers(item: str) -> bool:
+    """Whether the restock's shop purchases of this item stay within the reserve. Potions only: the
+    reserve limits what the bot buys of them; food, toolboxes, pliers and the Hearthstone are bought
+    as before. This is the one place that says it."""
+    return "potion" in (item or "").lower()
+
+
+def reserve_for(b: Bot, item: str) -> int:
+    """The arnebia a restock purchase of this item must leave in the bag (0: no limit)."""
+    return arnebia_reserve(b) if reserve_covers(item) else 0
+
+
+def _reserve_short(money: int | None, price: int, keep: int) -> bool:
+    """The bag has the arnebia for one piece, and the reserve is all that stands in the way."""
+    return keep > 0 and money is not None and money >= price and money - keep < price
+
+
+HINT_KEY = "(where the reserve is set)"      # in _told(), beside the items: said once a run
+
+
+class ReserveWhy(str):
+    """possible()'s reason when the arnebia reserve is the only thing against buying: a string,
+    which also tells the restock (once-a-run alerts, one line for several items) and the potion
+    watch what it is, with the bag's arnebia and the reserve it was worked out from."""
+    money: int
+    keep: int
+
+
+class UnreadWhy(str):
+    """possible()'s reason when the game sent no bag and the only way to the item is a shop that must
+    keep the reserve: the arnebia above it can't be known, so no trip is made for the shop. A string, which
+    also tells the potion watch that this is no reason to stop: a bag that wasn't sent says nothing of
+    whether potions can be bought."""
+
+
+def _told(b: Bot) -> set[str]:
+    """What the reserve has been said about this run (an item, or the hint)."""
+    told: set[str] | None = getattr(b, "reserve_told", None)
+    if told is None:
+        told = set()
+        b.reserve_told = told
+    return told
+
+
+def _cut_notes(b: Bot) -> set[str]:
+    """The items whose purchase the reserve cut down or refused in the restock under way."""
+    cut: set[str] | None = getattr(b, "restock_cut", None)
+    if cut is None:
+        cut = set()
+        b.restock_cut = cut
+    return cut
+
+
+def _say_reserve(b: Bot, key: str, text: str, *, loud: bool) -> None:
+    """A line about the reserve: always in the log, aloud the first time this run for that key and
+    every time when loud (an explicit restock: the player asked and wants to hear). The first line
+    said aloud is followed by where the reserve is set - the notice a player gets after the update
+    gave the reserve a job it didn't have, and a change made now only counts from the next run."""
+    told = _told(b)
+    speak = loud or key not in told
+    told.add(key)
+    b.log(text, speak=speak)
+    if speak:
+        _say_reserve_hint(b)
+
+
+def _say_reserve_hint(b: Bot) -> None:
+    told = _told(b)
+    if HINT_KEY not in told:
+        told.add(HINT_KEY)
+        b.log(_("the arnebia reserve is set in Bag and supplies, on the Supplies page; a change counts from the next run"),
+              speak=True)
 
 
 def needs(b: Bot, rules: Sequence[dict[str, Any]] | None, start: bool = False) -> list[Need]:
@@ -1066,40 +1537,109 @@ def _sources(r: dict[str, Any]) -> tuple[bool, bool]:
     return source in ("both", "storage"), source in ("both", "buy")
 
 
-def possible(b: Bot, r: dict[str, Any], why: list[str], *, retry: bool = False) -> bool:
-    """Whether a trip could get any of this rule's item: the storehouse isn't known to be out of it,
-    or there is arnebia to buy it; and a trip that got none of it lately (RESTOCK_RETRY) isn't
-    made again before more arnebia has come in. Why not goes into why."""
+class _Ways(NamedTuple):
+    """How a restock rule could be met right now: which sources it names, and whether each can give."""
+    store: bool         # the rule names the storehouse
+    shop: bool          # the rule names a shop
+    from_store: bool    # the storehouse may have some
+    sold: bool          # a shop sells it
+    from_shop: bool     # ... and the arnebia above the reserve pays for one piece
+    money: int | None   # the bag's arnebia (None: no arnebia row)
+    price: int          # of one piece, 1 when no price is known
+    keep: int           # the reserve that applies to this item (0: none)
+
+
+def _ways(b: Bot, r: dict[str, Any], retry: bool, money: int | None, unread: bool = False) -> _Ways:
+    """unread: the game sent no bag, so `money` is None for want of a reading, not for want of a row."""
     item = r["item"].strip().lower()
     store, shop = _sources(r)
-    bag = counts(b)
-    money = bag.get(stats.ARNEBIA)          # None: the bag shows no arnebia row - not known to be broke
+    lacks: set[str] = getattr(b, "storehouse_lacks", set())
+    from_store = store and (retry or item not in lacks)
+    price = knowledge.unit_price(item) or 1
+    # no shop sells it (a grocer has no food or teleport stones): no trip for it, said once
+    sold = shop and bool(shops_for(r["item"]))
+    keep = reserve_for(b, item) if shop else 0
+    # with a reserve to keep, an unread bag leaves what is above it unknown: no trip for the shop alone
+    from_shop = sold and not (keep > 0 and unread) and (money is None or money - keep >= price)
+    return _Ways(store, shop, from_store, sold, from_shop, money, price, keep)
+
+
+def possible(b: Bot, r: dict[str, Any], why: list[str], *, retry: bool = False) -> bool:
+    """Whether a trip could get any of this rule's item: the storehouse isn't known to be out of it,
+    or there is arnebia to buy it (above the reserve, for a potion); and a trip that got none of it
+    lately (RESTOCK_RETRY) isn't made again before more arnebia has come in. Why not goes into why;
+    it is a ReserveWhy when the reserve alone is what stops a purchase, an UnreadWhy when it is the
+    game having sent no bag (so no trip for a shop that has to keep the reserve; it is read again at the
+    next look, and not a trip that got none)."""
+    item = r["item"].strip().lower()
+    money = counts(b).get(stats.ARNEBIA)    # None: the bag shows no arnebia row - not known to be broke
+    unread = bool(getattr(b, "bag_unread", False))     # ... or no bag at all (counts() then is {})
     failed: dict[str, tuple[float, int]] = getattr(b, "restock_failed", {})
     last = failed.get(item)
     now = clock_for(b).time()
     if not retry and last is not None and now - last[0] < RESTOCK_RETRY and (money or 0) <= last[1]:
         why.append(_("the last trip for {item} got none, and nothing has changed since", item=r["item"]))
         return False
-    lacks: set[str] = getattr(b, "storehouse_lacks", set())
-    from_store = store and (retry or item not in lacks)
-    price = knowledge.unit_price(item) or 1
-    # no shop sells it (a grocer has no food or teleport stones): no trip for it, said once
-    sold = shop and bool(shops_for(r["item"]))
-    from_shop = sold and (money is None or money >= price)
-    if from_store or from_shop:
+    w = _ways(b, r, retry, money, unread)
+    if w.from_store or w.from_shop:
         return True
-    if shop and not sold:
-        why.append(_("no shop sells {item}", item=r["item"]) if not store
+    if w.shop and not w.sold:
+        why.append(_("no shop sells {item}", item=r["item"]) if not w.store
                    else _("the storehouse has no {item}, and no shop sells it", item=r["item"]))
-    elif store and not shop:
+    elif w.store and not w.shop:
         why.append(_("the storehouse has no {item}", item=r["item"]))
-    elif shop and money is not None and 0 < money < price:
+    elif w.shop and w.keep > 0 and unread:
+        why.append(UnreadWhy(_("your arnebia couldn't be read, so the reserve can't be kept")))
+    elif w.shop and money is not None and 0 < money < w.price:
         why.append(_("not enough arnebia to buy {item}: {price} each, {money} in the bag",
-                     item=r["item"], price=price, money=money))
-    elif shop and money is not None and money <= 0:
+                     item=r["item"], price=w.price, money=money))
+    elif w.shop and money is not None and money <= 0:
         why.append(_("no arnebia to buy {item}", item=r["item"]))
+    elif _reserve_short(money, w.price, w.keep):
+        reason = ReserveWhy(_("the arnebia reserve would be used ({money} arnebia in the bag, {keep} kept, {price} each)",
+                              money=money, keep=w.keep, price=w.price))
+        reason.money, reason.keep = money or 0, w.keep
+        why.append(reason)
     else:
         why.append(_("the storehouse has no {item} and there is no arnebia to buy it", item=r["item"]))
+    return False
+
+
+def _potion_rules(b: Bot, kind: str) -> list[dict[str, Any]]:
+    """The ticked rows that refill (not "just tell me") this kind of potion ("hp", "mp"), set to be
+    triggered. With a potion named in the profile, only its own rows: no other is drunk in its place."""
+    rules: list[dict[str, Any]] = b.p.get("restock") or []
+    want = str(b.p.get(kind + "_potion") or "auto").strip().lower()
+    return [r for r in rules if potion_kind(str(r.get("item") or "")) == kind and r.get("on", True)
+            and (want == "auto" or str(r.get("item") or "").strip().lower() == want)
+            and bagrules.supply_rule(r) != "tell" and int(r.get("min") or 0) > 0 and int(r.get("stock") or 0) > 0]
+
+
+def brings_potions(b: Bot, kind: str) -> bool:
+    """Whether restocking can still bring potions of that kind ("hp", "mp"): a ticked row that
+    refills (not "just tell me"), set to be triggered, and one a trip could get something for - with
+    a potion named in the profile, its own rows alone. A bag the game didn't send says nothing of
+    that: it is not a reason to count the potions as out."""
+    for r in _potion_rules(b, kind):
+        why: list[str] = []
+        if possible(b, r, why) or (why and isinstance(why[0], UnreadWhy)):
+            return True
+    return False
+
+
+def reserve_blocks(b: Bot, kind: str) -> bool:
+    """Whether the arnebia reserve is what keeps a row of that kind of potion from being refilled: a
+    row whose shop is its only way (the storehouse has none), with the arnebia for a piece in the
+    bag but not above the reserve. Looked at apart from the "last trip got none" guard, which is
+    only the consequence of such a refusal."""
+    rules = _potion_rules(b, kind)
+    if not rules:
+        return False
+    money = counts(b).get(stats.ARNEBIA)
+    for r in rules:
+        w = _ways(b, r, False, money)
+        if w.shop and w.sold and not w.from_store and _reserve_short(money, w.price, w.keep):
+            return True
     return False
 
 
@@ -1142,8 +1682,10 @@ def restock_now(b: Bot) -> bool:
 def restock(b: Bot, rules: list[dict[str, Any]], start: bool = False) -> bool:
     """Top up every rule that needs it: storehouse first (free), then the shop, all in one town
     (restock_town) - never on to another town. A rule that can't be met (no arnebia, the
-    storehouse out of it, a trip that got none) makes no trip, and says why once. True if a trip
-    was made."""
+    storehouse out of it, a trip that got none, the arnebia above the reserve not paying for a
+    potion, the game having sent no bag to tell it from) makes no trip, and says why once. When a
+    reserve applies to a row, the rows under their minimum come first: they share what it leaves.
+    True if a trip was made."""
     todo = needs(b, rules, start)
     told: set[str] = getattr(b, "supply_told", set())
     b.supply_told = told
@@ -1156,6 +1698,7 @@ def restock(b: Bot, rules: list[dict[str, Any]], start: bool = False) -> bool:
     skipped: set[str] = getattr(b, "restock_skipped", set())
     b.restock_skipped = skipped
     able: list[Need] = []
+    held: list[tuple[Need, ReserveWhy]] = []        # the lines only the arnebia reserve keeps from a trip
     for t in todo:
         why: list[str] = []
         if possible(b, t[0], why, retry=start):
@@ -1163,7 +1706,11 @@ def restock(b: Bot, rules: list[dict[str, Any]], start: bool = False) -> bool:
             skipped.discard(t[0]["item"])
         elif start or t[0]["item"] not in skipped:
             skipped.add(t[0]["item"])
-            b.log(_("not restocking {item}: {why}", item=t[0]["item"], why=why[0] if why else "?"), speak=True)
+            if why and isinstance(why[0], ReserveWhy):
+                held.append((t, why[0]))
+            else:
+                b.log(_("not restocking {item}: {why}", item=t[0]["item"], why=why[0] if why else "?"), speak=True)
+    _say_held(b, held, start)
     if not able:
         if start:
             message = (_("Restock now: no supplies could be restocked.") if todo
@@ -1172,6 +1719,8 @@ def restock(b: Bot, rules: list[dict[str, Any]], start: bool = False) -> bool:
         return False
     # once we're going anyway, top up everything that's short (and can be had)
     todo = [t for t in needs(b, rules, True) if bagrules.supply_rule(t[0]) != "tell" and possible(b, t[0], [], retry=start)]
+    if any(_sources(r)[1] and reserve_for(b, r["item"]) > 0 for r, _h, _w in todo):
+        todo = _urgent_first(todo)          # only where a reserve is shared: with none the list's order is the player's
     farm = getattr(b, "farming_on", None)
     back_to = (farm, None) if not start and farm is not None else None
     where = restock_town(b, todo, back_to=back_to)
@@ -1182,31 +1731,87 @@ def restock(b: Bot, rules: list[dict[str, Any]], start: bool = False) -> bool:
     else:
         b.log(_("restocking in {map}: {what}", map=atlas.label(where), what=what), speak=True)
     b.restock_town = where
+    _cut_notes(b).clear()
     try:
-        for r, have, want in todo:
-            # a shop or storehouse that doesn't answer skips the item, never the run: the farm
-            # loop's own restock (start=False) used to end the whole run on one silent NPC
-            if start:
-                got = _try_trip(b, _("couldn't restock {item}: {why}"), r["item"],
-                                lambda r=r, want=want: _fill(b, r, want - counts(b).get(r["item"].strip().lower(), 0), stock=want)) or 0
-            else:
-                got = _try_trip(b, _("couldn't restock {item}: {why}"), r["item"],
-                                lambda r=r, have=have, want=want: _fill(b, r, want - have)) or 0
-            item = r["item"].strip().lower()
-            if got <= 0 and counts(b).get(item, 0) <= int(r.get("min") or 0):
-                b.__dict__.setdefault("restock_failed", {})[item] = (clock_for(b).time(),
-                                                                     counts(b).get(stats.ARNEBIA) or 0)
-            elif got > 0:
-                getattr(b, "restock_failed", {}).pop(item, None)
+        for r, _have, want in todo:
+            _top_up(b, r, want, start)
     finally:
         b.restock_town = None
+        b.restock_unread = False
     still = [(r["item"], h) for r, h, _w in needs(b, rules, start)
              if not start or bagrules.supply_rule(r) != "tell"]
     if still:
-        b.log(_("still short after restocking: {what}", what=", ".join("%s %d" % s for s in still)), speak=True)
+        _say_still_short(b, still)
     elif start:
         b.log(_("Restock now: supplies are at their configured targets."), speak=True)
     return True
+
+
+def _top_up(b: Bot, r: dict[str, Any], want: int, start: bool) -> None:
+    """One row of a restock trip: fill it, and note a trip that got none (possible() then leaves the
+    row alone until more arnebia comes in, or RESTOCK_RETRY has passed)."""
+    b.restock_unread = False
+    item = r["item"].strip().lower()
+    # a shop or storehouse that doesn't answer skips the item, never the run: the farm
+    # loop's own restock (start=False) used to end the whole run on one silent NPC
+    if start:
+        got = _try_trip(b, N_("couldn't restock {item}: {why}"), r["item"],
+                        lambda: _fill(b, r, want - counts(b).get(item, 0), stock=want)) or 0
+    else:
+        # counted again now: an earlier line of the same item may have filled it already
+        got = _try_trip(b, N_("couldn't restock {item}: {why}"), r["item"],
+                        lambda: _fill(b, r, want - counts(b).get(item, 0))) or 0
+    if got <= 0 and counts(b).get(item, 0) <= int(r.get("min") or 0):
+        # a bag the game didn't send is no trip that was of no use: it is tried again at once
+        if not b.restock_unread:
+            b.__dict__.setdefault("restock_failed", {})[item] = (clock_for(b).time(),
+                                                                 counts(b).get(stats.ARNEBIA) or 0)
+    elif got > 0:
+        getattr(b, "restock_failed", {}).pop(item, None)
+
+
+def _say_still_short(b: Bot, still: Sequence[tuple[str, int]]) -> None:
+    """What is still short after the trip, aloud - with the cause when the reserve cut a purchase
+    short (the line that follows a reduced purchase is the one a player hears)."""
+    what = ", ".join("%s %d" % s for s in still)
+    if any(item.strip().lower() in _cut_notes(b) for item, _h in still):
+        b.log(_("still short after restocking: {what} (the arnebia reserve limited the purchase)", what=what),
+              speak=True)
+    else:
+        b.log(_("still short after restocking: {what}", what=what), speak=True)
+
+
+def _urgent_first(todo: list[Need]) -> list[Need]:
+    """The rows already at or under their minimum before the ones only being topped up. They share
+    the arnebia above the reserve (and, short of money, all of it), and the list's own order let a
+    cheap top-up - a pet's potion, a roll - spend what the potion about to run out needed."""
+    def topping_up(t: Need) -> bool:
+        low = int(t[0].get("min") or 0)
+        return not (low > 0 and t[1] <= low)
+    return sorted(todo, key=topping_up)          # stable: the list's order within each group
+
+
+def _say_held(b: Bot, held: Sequence[tuple[Need, ReserveWhy]], start: bool) -> None:
+    """The lines the arnebia reserve keeps from a trip. Each is written to the log; aloud, the first
+    time this run for that item (every time for an explicit restock). Several at once are one
+    spoken line: a Restock now with six potion rows told the same cause six times. Two rows of one
+    potion (a hand-edited profile can have them) are one item: named once, whatever its spelling."""
+    if not held:
+        return
+    told = _told(b)
+    items: dict[str, tuple[str, ReserveWhy]] = {}       # lower-case name -> (name as written, why): the first row's
+    for t, why in held:
+        items.setdefault(t[0]["item"].strip().lower(), (t[0]["item"], why))
+    loud = [name for key, (name, _why) in items.items() if start or key not in told]
+    told.update(items)
+    for name, why in items.values():
+        b.log(_("not restocking {item}: {why}", item=name, why=why), speak=len(loud) == 1 and name in loud)
+    if len(loud) > 1:
+        first = next(iter(items.values()))[1]
+        b.log(_("not restocking {items}: the arnebia reserve would be used ({money} arnebia in the bag, {keep} kept)",
+                items=", ".join(loud), money=first.money, keep=first.keep), speak=True)
+    if loud:
+        _say_reserve_hint(b)
 
 
 def _restock_quantity(b: Bot, item: str, stock: int) -> int:
@@ -1242,7 +1847,7 @@ def _fill(b: Bot, r: dict[str, Any], missing: int, *, stock: int | None = None) 
         # withdrawal takes only one row; reopen the list before resorting to a shop.
         while missing > 0:
             # a storehouse that doesn't answer leaves the item to the shop
-            taken = _try_trip(b, _("couldn't take {item} out of the storehouse: {why}"), item,
+            taken = _try_trip(b, N_("couldn't take {item} out of the storehouse: {why}"), item,
                               lambda missing=missing: withdraw(b, item, missing, **options))
             if taken is None:
                 break
@@ -1258,7 +1863,8 @@ def _fill(b: Bot, r: dict[str, Any], missing: int, *, stock: int | None = None) 
     if missing > 0 and shop and (shops_for(item) or not store):
         # from the storehouse and the shop, but no shop sells it: what the storehouse had is all
         # (possible() said so); buying alone still says it doesn't know a shop (Stopped)
-        got += buy(b, item, missing, **options) or 0
+        keep = reserve_for(b, item)         # a potion bought here leaves the reserve in the bag
+        got += buy(b, item, missing, **options, **({"keep": keep} if keep > 0 else {})) or 0
     return got
 
 
@@ -1340,6 +1946,9 @@ def shard_trade(b: Bot, name: str, action: str, n: int,
                 continue
             if sold == menus.UNSURE:
                 done += step          # the bag check afterwards says what really went
+                if done < n:          # ... and nothing more is tried before it has: said, not silent
+                    b.log(_("the Shard Market's sale of {item} wasn't confirmed - the other {n} aren't tried "
+                            "now, the bag check will say what went", item=name, n=n - done), speak=True)
                 break
         # Each choice is direct (the agent verifies the fixed market's item id and row), so do
         # not pause after it.  The next direct choice waits for the game's real next menu instead.
@@ -1362,14 +1971,15 @@ def shard_trade(b: Bot, name: str, action: str, n: int,
     return done
 
 
-def _sell_shard_batch(b: Bot, todo: list[tuple[str, int]], open_market: Callable[[str], bool]) -> bool:
-    """Hand one verified plan to the agent in a single command. True when it was sent - not proof
-    that the server sold it all: the caller reads the bag afterwards and sells only what is left."""
+def _sell_shard_batch(b: Bot, todo: list[tuple[str, int]], open_market: Callable[[str], bool]) -> str:
+    """Hand one verified plan to the agent in a single command (menus.SENT, NOT_SENT, or UNSURE
+    when the sending stopped part way). Sent is not proof that the server sold it all: the caller
+    reads the bag afterwards and sells only what is left."""
     if not open_market(todo[0][0]):
-        return False
+        return menus.NOT_SENT
     ids = menus.market_item_ids(b, [name for name, _n in todo])
     if ids is None:
-        return False
+        return menus.NOT_SENT
     plan = [(item_id, min(remaining, TRADE_MOST))
             for item_id, (_name, count) in zip(ids, todo)
             for remaining in range(count, 0, -TRADE_MOST)]
@@ -1397,6 +2007,15 @@ def _sell_shard_steps(b: Bot, todo: list[tuple[str, int]], open_market: Callable
     b.close_dialogs()
 
 
+def _reach_market(b: Bot, candidates: Sequence[Npc], transaction: InventoryTransaction, first: bool) -> str:
+    """Go to the Shard Market. The first time (no sale made yet) the bag is read again once there:
+    shards drunk, used or picked up on the way are not part of the sale."""
+    broker = visit(b, None, candidates=candidates)
+    if first:
+        transaction.rebase(b)
+    return broker
+
+
 def sell_shards(b: Bot, names: Iterable[str], at_most: dict[str, int] | None = None) -> int:
     """Sell shards of the given types at the nearest Shard Market (live menu, seen in our logs:
     talk -> a row per shard "<name> | Unit price N arnebia" -> "buy" / "sell" -> "Please enter the
@@ -1417,10 +2036,12 @@ def sell_shards(b: Bot, names: Iterable[str], at_most: dict[str, int] | None = N
         return 0
     candidates = market_candidates(markets)
     broker: str | None = None
+    opened = 0              # times open_market was asked: the first is before any sale
 
     def open_market(name: str) -> bool:
         """Open the broker's fixed market only when it is not already on screen."""
-        nonlocal broker
+        nonlocal broker, opened
+        opened += 1
         # With a current agent the pick that follows checks the whole list itself, so the screen's
         # own text is enough here (no extra `menu` read) - but it must list the shard: a popup left
         # on screen is not the market and would stop every sale.
@@ -1432,7 +2053,7 @@ def sell_shards(b: Bot, names: Iterable[str], at_most: dict[str, int] | None = N
             return True
         b.close_dialogs()
         if broker is None:
-            broker = visit(b, None, candidates=candidates)
+            broker = _reach_market(b, candidates, transaction, opened == 1)
         elif not b.talk(broker):
             return False
         return market_lists(b, name, MARKET_OPEN)
@@ -1440,7 +2061,7 @@ def sell_shards(b: Bot, names: Iterable[str], at_most: dict[str, int] | None = N
     # A whole market plan in one agent command is fastest. The bag then says what really went,
     # and only that which is still unsold goes the step-by-step way.
     left = todo
-    if _sell_shard_batch(b, todo, open_market):
+    if _sell_shard_batch(b, todo, open_market) != menus.NOT_SENT:      # (UNSURE: the bag says how far it got)
         for name, n in todo:
             transaction.expect(name, -n)
         left = _left_to_sell(todo, transaction.before, transaction.settle(b))
@@ -1563,7 +2184,7 @@ def make_gems(b: Bot, wanted: dict[str, int], opener: Callable[[], object] | Non
         b.p.setdefault("gem_fees", {})[gem.lower()] = fee      # so shards are only bought when the fee is affordable too
         k = n // max(1, need)
         if fee:
-            spare = counts(b).get("arnebia", 0) - int(b.p.get("gem_keep_arnebia", 20000))
+            spare = counts(b).get("arnebia", 0) - arnebia_reserve(b)
             k = min(k, max(0, spare) // fee)
         if k <= 0:
             b.log(_("not enough spare arnebia to make {gem} (fee {fee} each)", gem=gem, fee=fee), speak=True)
@@ -1602,8 +2223,7 @@ def unload(b: Bot) -> int:
     for r in b.bag_rows():
         if r.get("name") and r.get("count"):
             bag[r["name"]] = bag.get(r["name"], 0) + int(r["count"])
-    gained = run_gains(b, bag)
-    todo = bagrules.plan(b.p, bag, hot, gained)
+    todo = bagrules.plan(b.p, bag, hot, lambda: run_gains(b))
     if not todo:
         b.log(_("the bag is heavy, but no rule says to store, sell or throw anything in it - "
                 "open the bag manager to choose"), speak=True)
@@ -1616,7 +2236,7 @@ def unload(b: Bot) -> int:
     to_market = [(k, n) for k, a, n in todo if a == "sell" and k.lower() in shard_names]
     for name, n in to_market:
         # a Shard Broker that doesn't answer skips the shard, not the run
-        if _try_trip(b, _("couldn't sell {item}: {why}"), name,
+        if _try_trip(b, N_("couldn't sell {item}: {why}"), name,
                      lambda name=name, n=n: _weighed(b, name, lambda: _sell_one_shard(b, name, n))):
             done += 1
     # 2. other sales to NPC buyers; what nobody buys falls back to the storehouse
@@ -1624,7 +2244,7 @@ def unload(b: Bot) -> int:
     done += _sell_to_buyers(b, [(k, n) for k, a, n in todo if a == "sell" and k.lower() not in shard_names], store)
     # 3. the storehouse
     for name, n in store:
-        if _try_trip(b, _("couldn't store {item}: {why}"), name,
+        if _try_trip(b, N_("couldn't store {item}: {why}"), name,
                      lambda name=name, n=n: _weighed(b, name, lambda: deposit(b, name, n))):
             done += 1
     full = [name for name, _n in store if name.lower() in refused(b)]
@@ -1651,14 +2271,15 @@ def _weighed(b: Bot, name: str, action: Callable[[], int]) -> int:
 
 
 def _try_trip(b: Bot, failed: str, name: str, action: Callable[[], int]) -> int | None:
-    """action(); a Stopped from it is said (failed: "couldn't ... {item}: {why}") and passed over,
-    unless the player pressed Stop."""
+    """action(); a Stopped from it is said and passed over, unless the player pressed Stop. failed is
+    the English text ("couldn't ... {item}: {why}"), marked with N_ and translated here, where a
+    translation with a wrong {name} falls back to English."""
     try:
         return action()
     except Stopped as e:
         if b.stop_event.is_set() or e.final:
             raise
-        b.log(failed.format(item=name, why=e))
+        b.log(_(failed, item=name, why=e))
         return None
 
 
@@ -1667,10 +2288,13 @@ def _sell_to_buyers(b: Bot, sales: Iterable[tuple[str, int]], store: list[tuple[
     done = 0
     for name, n in sales:
         if bagrules.buyer(name) or knowledge.buyer_role(name):
-            if _try_trip(b, _("couldn't sell {item}: {why}"), name,
-                         lambda name=name, n=n: _weighed(b, name, lambda: sell(b, name, n))):
+            sold = _try_trip(b, N_("couldn't sell {item}: {why}"), name,
+                             lambda name=name, n=n: _weighed(b, name, lambda: sell(b, name, n)))
+            if sold:
                 done += 1
                 continue
+            if isinstance(sold, _Unchecked):
+                continue              # sold, not counted (said): not "nobody buys it", and not stored
         b.log(_("nobody I know buys {item} - storing it instead", item=name))
         store.append((name, n))
     return done
@@ -1827,7 +2451,7 @@ def store_items(b: Bot) -> int:
     for name, n in todo:
         if b.stop_event.is_set():
             raise Stopped(_("stopped"))
-        put = _try_trip(b, _("couldn't store {item}: {why}"), name, lambda name=name, n=n: deposit(b, name, n))
+        put = _try_trip(b, N_("couldn't store {item}: {why}"), name, lambda name=name, n=n: deposit(b, name, n))
         if put:
             stored.append((name, put))
             if put < n:
@@ -1959,22 +2583,34 @@ def _save_shard_prices(source: str, prices: Mapping[str, int]) -> list[tuple[str
 
 
 # When the Shard Market's prices were last read, for every character on this PC (the prices in
-# data/shards.json are shared too): {"at": <clock time>}. The Before and After farming lists don't
-# go back to the Shard Broker while the prices are fresher than SHARD_PRICES_FRESH; the Tools menu
-# and a script's update_shard_prices always do.
+# data/shards.json are shared too): {"at": <clock time>, "sig": <fingerprint of data/shards.json>}.
+# The Before and After farming lists don't go back to the Shard Broker while the prices are fresher
+# than SHARD_PRICES_FRESH; the Tools menu and a script's update_shard_prices always do. The note
+# belongs to the file it was written for: an update that brings its own data/shards.json puts the
+# release's old prices back, and a note from before that doesn't make them fresh.
 SHARD_PRICES_READ = "_shard_prices_read.json"   # in the profiles folder
 SHARD_PRICES_FRESH = 8 * 3600.0                 # seconds
 
 
+def shard_prices_sig() -> str | None:
+    """A fingerprint of data/shards.json as it is now (None when it can't be read)."""
+    try:
+        with open(os.path.join(paths.DATA, SHARDS_FILE), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
 def shard_prices_age(b: Bot) -> float | None:
     """Seconds since the shard prices were last read from a Shard Market, None if never (or the
-    note can't be read, or it is from the future: a clock set back)."""
-    try:
-        with open(os.path.join(paths.PROFILES, SHARD_PRICES_READ), encoding="utf-8") as f:
-            got = json.load(f)
-    except (OSError, ValueError):
+    note can't be read, or it is from the future: a clock set back, or it was written for another
+    data/shards.json than the one there now - an update replaced it - or by a version that didn't
+    say which)."""
+    got = json.read_object_or_empty(os.path.join(paths.PROFILES, SHARD_PRICES_READ))
+    sig = got.get("sig")
+    if not isinstance(sig, str) or sig != shard_prices_sig():
         return None
-    at = got.get("at") if json.is_object(got) else None
+    at = got.get("at")
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return None
     age = clock_for(b).time() - at
@@ -1983,8 +2619,8 @@ def shard_prices_age(b: Bot) -> float | None:
 
 def _note_shard_prices_read(b: Bot) -> None:
     try:
-        with open(os.path.join(paths.PROFILES, SHARD_PRICES_READ), "w", encoding="utf-8") as f:
-            json.dump({"at": clock_for(b).time()}, f)
+        json.save(os.path.join(paths.PROFILES, SHARD_PRICES_READ),
+                  {"at": clock_for(b).time(), "sig": shard_prices_sig()}, indent=None)
     except OSError:
         pass
 

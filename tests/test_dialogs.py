@@ -80,10 +80,11 @@ class DlgBot(DialogsMixin):
             return {"ok": True, "open": 0, "top": None}
         return {"ok": True, "open": 1, "top": self.top}
 
-    def close_dialogs(self) -> None:
+    def close_dialogs(self) -> bool:
         self.closed += 1
         self.open = False
         self.top = None
+        return True
 
     def key(self, k: str, ms: int = 60) -> None:
         self.keys.append(k)
@@ -246,19 +247,25 @@ def test_choice_waits_for_the_next_menu_across_latency(
             assert b.keys == ["enter"]
         else:
             took = chose_directly(b, monkeypatch)
-        assert latency <= took < latency + 0.051
-        assert b.dialog() == confirm
+        if latency > 0.4:
+            assert took == pytest.approx(0.4)
+            # A caller that requires the next menu can still wait for a slower reply.
+            assert b.wait_menu_change(first, seconds=1.0, depth=2) == confirm
+        else:
+            assert took + 1e-9 >= latency
+            assert took < latency + 0.051
+            assert b.dialog() == confirm
 
 
 def test_a_direct_choice_that_only_closes_keeps_the_full_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     b = TimelineBot({"sig": 1, **menu([entry("Alpha")])}, [(0.0, {"ok": True, "open": 0, "top": None})])
-    assert chose_directly(b, monkeypatch) >= 0.4
+    assert chose_directly(b, monkeypatch) == pytest.approx(0.4)
 
 
 def test_the_menu_underneath_is_not_taken_for_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     parent = {"ok": True, "open": 1, "top": {"sig": 7, **menu([entry("Parent")])}}
     b = TimelineBot({"sig": 1, **menu([entry("Alpha")])}, [(0.0, parent)], open_before=2)
-    assert chose_directly(b, monkeypatch) >= 0.4
+    assert chose_directly(b, monkeypatch) == pytest.approx(0.4)
 
 
 def test_a_menu_replaced_in_place_ends_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,18 +291,17 @@ def test_open_input_prevents_choice() -> None:
 def test_identical_content_can_come_from_a_new_menu_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     top = {"instance": 10, "sig": 1, **menu([entry("Alpha")])}
     next_menu = {"ok": True, "open": 1, "top": dict(top, instance=11)}
-    b = TimelineBot(top, [(0.489, next_menu)])
-    assert 0.489 <= chose_directly(b, monkeypatch) < 0.54
+    b = TimelineBot(top, [(0.18, next_menu)])
+    assert 0.18 <= chose_directly(b, monkeypatch) < 0.23
     assert b.dialog() == next_menu
 
 
-def test_row_update_in_original_instance_is_not_a_successor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_row_update_in_original_instance_ends_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     top = {"instance": 10, "sig": 1, **menu([entry("Alpha")])}
-    updated = {"instance": 10, "sig": 2, **menu([entry("Alpha")], [entry("Another item")])}
-    confirm = {"ok": True, "open": 1, "top": {"instance": 11, **menu([entry("Confirm")])}}
-    b = TimelineBot(top, [(0.016, {"ok": True, "open": 1, "top": updated}), (0.489, confirm)])
-    assert 0.489 <= chose_directly(b, monkeypatch) < 0.54
-    assert b.dialog() == confirm
+    updated = {"ok": True, "open": 1, "top": {"instance": 10, "sig": 2, **menu([entry("Another item")])}}
+    b = TimelineBot(top, [(0.016, updated)])
+    assert 0.016 <= chose_directly(b, monkeypatch) < 0.067
+    assert b.dialog() == updated
 
 
 def test_choose_waits_for_rows_in_an_open_placeholder() -> None:
@@ -310,7 +316,7 @@ def test_choose_waits_for_rows_in_an_open_placeholder() -> None:
 def test_choose_waits_for_the_requested_row_in_a_partially_populated_menu() -> None:
     opening = {"ok": True, "open": 1, "top": {"instance": 1, **menu([entry("Loading")])}}
     ready: dict[str, Any] = {"ok": True, "open": 1, "top": {"instance": 1, **menu([entry("Alpha")])}}
-    b = TimelineBot(ready["top"], [(0.0, opening), (0.978, ready)])
+    b = TimelineBot(ready["top"], [(0.0, opening), (0.25, ready)])
     b.chosen_at = b.test_clock.now
     assert b.choose(r"^Alpha$", keys=True) is not None
     assert b.keys == ["enter"] and b.closed == 0
@@ -709,6 +715,81 @@ def test_talk_when_the_npc_never_answers() -> None:
     assert b.by_keys == [False, False, True]     # the last try with the game's own target keys
 
 
+def test_why_talk_or_choose_failed_is_said_once_while_a_caller_keeps_what_was_heard() -> None:
+    spoken: list[str] = []
+
+    class Heard(FakeNpcBot):
+        def log(self, line: str, speak: bool = False) -> None:
+            super().log(line, speak)
+            if speak:
+                spoken.append(line)
+
+    b = Heard()
+    b.approach_result = {"name": "Guard", "x": 2.0, "y": 0.0}
+    b.wait_dialog = lambda seconds=3.0, want_open=True: None
+
+    def fail_twice() -> None:
+        for _i in range(2):
+            assert DialogsMixin.talk(b, "Guard") is False
+            b.open, b.top = True, menu([entry("Alpha")])
+            assert b.choose(r"^Nope$") is None
+
+    def times(lines: list[str], part: str) -> int:
+        return sum(part in line for line in lines)
+
+    b.trouble_heard = set()
+    fail_twice()
+    assert times(spoken, "didn't answer") == 1 and times(spoken, "no entry like") == 1
+    assert times(b.logs, "didn't answer") == 2 and times(b.logs, "no entry like") == 2
+    b.trouble_heard = None                  # nobody keeps it: aloud every time, as ever
+    spoken.clear()
+    fail_twice()
+    assert times(spoken, "didn't answer") == 2 and times(spoken, "no entry like") == 2
+
+
+def test_what_goes_wrong_on_the_walk_to_an_npc_is_said_every_time() -> None:
+    spoken: list[str] = []
+
+    class Walker(DlgBot):
+        def log(self, line: str, speak: bool = False) -> None:
+            if speak:
+                spoken.append(line)
+
+        def walk_to(self, cell: tuple[float, float], map_change: bool = False,
+                    near: Callable[[dict[str, Any]], bool] | None = None) -> str:
+            self.say_trouble("the menu has no entry like \"yes\"")      # a repair on the way, say
+            return "arrived"
+
+        def look_for_npc(self, name: str, at: tuple[float, float] | None = None,
+                         within: float | None = None) -> dict[str, Any] | None:
+            self.say_trouble("a text box is open")
+            return None
+
+    b = Walker()
+    heard: set[str] = set()
+    b.trouble_heard = heard
+    assert b.approach("Guard", at=(5.0, 5.0)) is None and b.approach("Guard", at=(5.0, 5.0)) is None
+    assert sum("no entry like" in s for s in spoken) == 2 and sum("text box" in s for s in spoken) == 2
+    assert sum("can't find Guard" in s for s in spoken) == 1           # the talk's own: once
+    assert b.trouble_heard is heard and len(heard) == 1
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_choose_asks_still_after_the_menu_wait_and_then_chooses_nothing(retry: bool, clock: Clock) -> None:
+    b = DlgBot(clock=clock, top=menu([entry("Alpha")]))
+    b.p["menu_keys_retry"] = retry
+    start = clock.time()
+    asked: list[float] = []
+
+    def gone() -> bool:
+        asked.append(clock.time() - start)
+        return False
+    assert b.choose(r"^Alpha$", keys=True, still=gone) is None
+    assert asked == [dialogs_mod.MENU_WAIT if retry else 0.0]
+    assert b.keys == [] and b.closed == 0   # nothing pressed, the menu is the caller's to close
+    assert b.choose(r"^Alpha$", keys=True, still=lambda: True) is not None and b.keys == ["enter"]
+
+
 def test_approach_walks_to_a_cell_beside_the_npc(fake_model: None) -> None:
     b = FakeNpcBot()
     b.npc = {"name": "Guard", "x": 5.0, "y": 5.0}
@@ -722,6 +803,54 @@ def test_approach_walks_to_a_cell_beside_the_npc(fake_model: None) -> None:
 def test_approach_without_finding_anyone(fake_model: None) -> None:
     b = FakeNpcBot()
     b.find_npc = lambda name, near=None, within=None: None
-    b.look_for_npc = lambda name: None
+    b.look_for_npc = lambda name, at=None, within=None: None
     assert DialogsMixin.approach(b, "Nobody") is None
     assert any("can't find Nobody" in line for line in b.logs)
+
+
+# ---------------------------------------------------------------- two NPCs of one name
+class WalkModel(SearchModel):
+    def comp_of(self, x: int, y: int) -> int:
+        return 1
+
+    def line(self, a: tuple[int, int], b: tuple[int, int]) -> list[tuple[int, int]]:
+        return [a, b]
+
+
+class TwoAdministrators(SearchBot):
+    """Two NPCs of one name, 80 tiles apart; only the one at the far spot is the one asked for."""
+    find_npc = DialogsMixin.find_npc
+    approach = DialogsMixin.approach
+
+    def __init__(self) -> None:
+        super().__init__(WalkModel())
+        self.entities = [{"name": "Airship Administrator", "x": 100.0, "y": 100.0, "kind": "npc"}]
+
+
+def test_approach_never_takes_the_other_npc_of_that_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one at the asked spot is out of sight: the other one of the same name, found while
+    looking round, is not the NPC asked for (its menu goes to another city)."""
+    _search_data(monkeypatch, [{"map": 1, "name": "Airship Administrator", "x": 100, "y": 100}],
+                 [{"map": 1, "square_cell": [100, 100], "town_rect": [0, 0, 120, 120]}])
+    monkeypatch.setattr(dialogs_mod, "steps", stand_in(dialogs_mod.steps, lambda lo, hi, most: []))
+    b = TwoAdministrators()
+    _patch_model(monkeypatch, b)
+    assert b.approach("Airship Administrator", at=(5.0, 5.0)) is None
+    assert any("can't find" in line for line in b.logs)
+
+
+def test_approach_still_finds_the_one_at_the_asked_spot(monkeypatch: pytest.MonkeyPatch) -> None:
+    _search_data(monkeypatch, [{"map": 1, "name": "Airship Administrator", "x": 5, "y": 5}])
+    b = TwoAdministrators()
+    b.entities.append({"name": "Airship Administrator", "x": 6.0, "y": 5.0, "kind": "npc"})
+    _patch_model(monkeypatch, b)
+    npc = b.approach("Airship Administrator", at=(5.0, 5.0))
+    assert npc is not None and npc["x"] == 6.0
+
+
+def test_look_for_npc_without_a_spot_still_takes_any_of_that_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    _search_data(monkeypatch, [{"map": 1, "name": "Airship Administrator", "x": 100, "y": 100}])
+    b = TwoAdministrators()
+    _patch_model(monkeypatch, b)
+    npc = b.look_for_npc("Airship Administrator")
+    assert npc is not None and npc["x"] == 100.0

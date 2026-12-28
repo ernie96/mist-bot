@@ -1,7 +1,7 @@
 """Equipment picked up while farming, thrown away by its rarity (the bag manager's Full bag page).
 
 Farming fills the bag with equipment nobody keeps: the player ticks the rarities to throw away
-(none by default) and every gear_throw_minutes of farming, and whenever the bag is full, the
+(none by default) and every gear_throw_minutes (on the clock, trips included), and whenever the bag is full, the
 pieces of those rarities are thrown away where the character stands, as a bag rule's throw is
 (the agent's direct discard, no menu).
 
@@ -40,7 +40,7 @@ RARITIES = ("crude", "common", "sophisticated", "perfect", "rare", "legendary")
 LABELS = {"crude": N_("Crude"), "common": N_("Common"), "sophisticated": N_("Sophisticated"),
           "perfect": N_("Perfect"), "rare": N_("Rare"), "legendary": N_("Legendary")}
 DEFAULT_MINUTES = 30
-MOST = 30                 # pieces in one sweep
+MOST = 30                 # pieces thrown in one sweep, and pieces asked about in one sweep
 DETAILS_WAIT = 3.0        # seconds for a piece's details to come back (live: the same second)
 BONUS = "plus:"           # in a piece's details: it has a bonus
 GEAR_DISCARD_AGENT = 79          # the agent that throws equipment away (`discardgear`)
@@ -90,7 +90,18 @@ def picked_up(bot: Bot) -> list[dict[str, Any]]:
            and r["uid"] not in unanswered and rarity_of(r) in want]
     if bot.p.get("gear_keep_bonus", True):
         plain: list[dict[str, Any]] = []
-        for r in out[:MOST]:
+        known: dict[int, bool] = bot.__dict__.setdefault("gear_bonus", {})
+        asked = 0
+        for r in out:
+            # The pieces kept for a bonus stay in the bag, at the head of the list: only the
+            # pieces without one count towards MOST, and only the ones not asked about yet are
+            # bounded (a kept one is remembered by its id and costs nothing the next sweep)
+            if len(plain) >= MOST:
+                break
+            if int(r["uid"]) not in known:
+                if asked >= MOST:
+                    break
+                asked += 1
             bonus = has_bonus(bot, r)
             if bonus is None:
                 # no details in time: a late answer would be read as the next piece's (details goes
@@ -165,7 +176,7 @@ def sweep(bot: Bot) -> int:
 
 
 def due(bot: Bot) -> bool:
-    """Whether gear_throw_minutes of farming have passed since the last sweep."""
+    """Whether gear_throw_minutes (on the clock, trips included) have passed since the last sweep."""
     minutes = int(bot.p.get("gear_throw_minutes") or 0)
     last: float | None = getattr(bot, "gear_swept", None)
     return bool(chosen(bot.p) and minutes > 0 and last is not None and bot.clock.time() - last >= minutes * 60)

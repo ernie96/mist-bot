@@ -12,7 +12,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from . import applog, filelock, jsonio as json, paths
+from . import applog, filelock, jsonio as json, lostmark, paths
 from .i18n import _
 
 APP_DEFAULTS: dict[str, Any] = {
@@ -37,7 +37,10 @@ APP_DEFAULTS: dict[str, Any] = {
     "construction_lines": False,  # Construction scanner: a gang announcement puts each highland on its own line
     "construction_taken": False,  # Construction scanner: highlands taken from other gangs are scanned too
     "construction_publish": False,  # Construction scanner window: a scan publishes when it ends (as a schedule does)
-    "construction_long": False,  # Construction scanner: up to the game's 1000 characters instead of 180
+    "construction_highlands_first": False,  # Construction scanner: the report lists the highlands before the camps
+    "construction_announcement": True,  # Construction scanner window: publish as a gang announcement,
+    "construction_broadcast": False,  # as a broadcast,
+    "construction_system": False,     # and as a system message
     "check_updates": True,    # look for a new release on GitHub when the app starts
     "skip_version": "",       # a release the player said no to: not offered again at start
     "update_channel": "master",  # where updates come from: "master" (stable releases) or "dev" (development builds)
@@ -45,6 +48,9 @@ APP_DEFAULTS: dict[str, Any] = {
     "log_max_mb": 5,          # start a new log file after this many megabytes (0: never rotate)
     "log_backups": 5,         # old log files kept as name.1 ... name.N
     "mcp_control": False,     # let other programs of this Windows user control the bot (UncleFarmer.exe --mcp)
+    "mcp_web": False,         # let AI agents on other computers control it, through the address below (webserver.py)
+    "mcp_web_url": "",        # the https address that leads here ("https://pc.name.ts.net", Tailscale Funnel's)
+    "mcp_web_port": 8765,     # the port on 127.0.0.1 that address is passed on to
     "mcp_raw_agent": False,   # ...and send raw commands to the game agent too (keys, typing, any agent command)
 }
 
@@ -54,8 +60,30 @@ APP_DEFAULTS: dict[str, Any] = {
 # character can make the bot act on facts that are not true there.
 PROFILE_EXPORT_FORMAT = "unclefarmer-character-settings"
 PROFILE_EXPORT_VERSION = 1
+_PROFILE_ID_KEY = "_unclefarmer_character_identity"
+# What tells a character's profile from the app's other JSON files (settings.json, a plan: they share a
+# few key names with a profile, so one shared name proves nothing). A profile is saved with all its
+# values, so every one the app wrote holds attack_keys and pk_mode (both are there since the first
+# version), and an identified character's file holds its identity as well; settings.json and a plan
+# hold none of the three. A test (test_character_import_refusals) keeps it so.
+PROFILE_MARKS = (_PROFILE_ID_KEY, "attack_keys", "pk_mode")
+# How many keys that only the app's settings have (or only a plan has: a profile has neither) make a
+# file look like that one: a file without a mark that does is refused, and the refusal says so.
+LOOK_ALIKE_KEYS = 2
+# How many levels of objects and lists inside each other a file picked for an import may have. A
+# profile nests a handful (a list of steps, each an object, with lists in it). A file nested a few
+# hundred deep passes the reading on a shallow stack and is then written into the profile, which
+# overflows Python's stack the next time it is copied, loaded or saved from the window's deeper one.
+# So such a file is no character's and is refused when it is read: far above any real profile
+# (a test keeps it so), far below what overflows.
+MAX_NESTING = 64
+# Also character-specific: the id of the daily schedule the Autopilot window made (it belongs to the
+# character it was made for, and to this PC's schedules.json), the mark that its Autopilot day lost the
+# plan it farms with (this PC's plans; engine/lost.py) and the identity inside the file (the
+# destination's own, or none for an old name-only profile: a copy of the source's listed it twice).
 CHARACTER_SPECIFIC_PROFILE_KEYS = frozenset(("scan", "hearth_home", "login_email",
-                                             "gathering_areas", "gathering_refused"))   # (engine/gathering.py)
+                                             "gathering_areas", "gathering_refused",    # (engine/gathering.py)
+                                             "autopilot_schedule", lostmark.DAY_KEY, _PROFILE_ID_KEY))
 
 # One per character. Everything the bot needs to know about how YOU play.
 LEVEL_KEEP_MOST = 2_000_000_000   # experience: the most "Stop before the next level" and keep_level take
@@ -82,11 +110,13 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     # the one pointing at the monster it chose, then checks the game selected that monster.
     "target_keys": {"west": "k", "north": "o", "south": "l", "east": ";"},
     "attack_keys": ["j", "y", ".", "h"],
-    "attack_gap": 0.35,
+    "keys_by_hand": [],       # the key settings (move_keys, sheet_key, attack_keys...) the player typed: a scan leaves them
+    "attack_gap": 0.35,       # seconds between attack keys when the cast book can't confirm casts (old agent, smart skills off),
+                              # and the wait (0.2 at least) when no skill is ready
     "attack_range": "auto",   # "auto": the base attack's range from the skill texts, less 2 (a number: fixed)
     "attack_style": "auto",   # "auto": melee classes walk to the enemy, ranged ones stand still; "follow"/"stationary"
-    "pull_range": 0.0,        # yards past our reach to open fire on a monster that is closing in (0: walk all the way)
-    "end_safe": True,         # when a run finishes, go to the nearest map where no monsters spawn
+    "pull_range": 0.0,        # tiles beyond our fighting reach to open fire on a monster that is closing in (0: from our reach)
+    "end_safe": True,         # a run's end that falls back on a map without monsters (off: stays where it is)
     "fight_timeout": 45.0,
     "no_damage_timeout": 6.0,     # seconds a target may go without losing HP (a kill takes ~2-4 s)
     "no_damage_casts": 3,     # or this many of our own casts landing with no damage
@@ -103,7 +133,7 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "sheet_key": "",          # key that opens the character sheet (MP, bag load, fusion power); the scan fills it in
     "bag_full_at": 100,       # percent of the bag's load limit that counts as full (100: really full)
     "gear_throw": [],         # rarities of the equipment picked up while farming to throw away (engine/gearthrow.py)
-    "gear_throw_minutes": 30,  # ... every this many minutes of farming, and whenever the bag is full
+    "gear_throw_minutes": 30,  # ... every this many minutes on the clock (a trip to town counts), and whenever the bag is full
     "gear_keep_bonus": True,  # ... but never a piece with a bonus ("plus:" in its details)
     "when_bag_full": "stop",  # after throwing what the rules say: "stop" go somewhere safe and stop; "unload" sell/store and come back; "nothing"
     "stop_on_drop_time": True,  # end the run when the day's drop time is down to drop_keep_minutes
@@ -118,18 +148,22 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "autopilot_start": "manual",  # ... only when Start is pressed, or "daily" at autopilot_time (Run, Schedules)
     "autopilot_time": "06:00",
     "autopilot_schedule": "",   # ... the id of the daily schedule the window made ("" = none)
-    "gem_keep_arnebia": 20000,  # making gems never spends arnebia below this (fares and potions)
+    "gem_keep_arnebia": 20000,  # never spend arnebia below this: the tools (Gem Maker, Potion Maker, ...), the gang donation and fee, and the supply restock's potions; fares are not held back
     "bag_rules": {},          # the bag manager: item (lower case) -> {"action": keep|store|sell|throw, "keep": n}
-    "only_this_run": True,    # items without a rule of the player's: touch only what this run picked up
+    "only_this_run": False,   # items without a rule of the player's: touch only what this run picked up
+                              # (off until the player ticks it)
     "discard_key": "shift+delete",  # the game's "discard item" key
-    "sheet_every": 600,       # seconds between character sheet readings (bag load, drop time); sooner near a full bag
+    "sheet_every": 600,       # seconds between sheet readings by its key (bag load, drop time), sooner near a full bag; only
+                              # when the agent can't ask for the sheet itself (agent 43, ask_sheet): then it is read every few seconds
     "vitals_key": "",         # the game's "own HP" key (W_SELF_HP, R): the server answers HP and MP, no window
     "points_key": "",         # the game's "accumulation points" key (W_SELF_LJ, T): rage, marks or
                               # combos, then fusion power and the pet's amiability
     "points_every": 1.5,      # seconds between those readings in fights, for classes whose skills spend them
-    "mp_check_every": 10,     # seconds between MP readings with that key when MP is near the potion mark (30 otherwise)
+    "mp_check_every": 10,     # seconds between MP readings with that key when MP is near the potion mark (30 otherwise); only
+                              # when the agent can't ask for HP and MP itself (agent 39, check_mp)
     "close_popups": True,     # close windows the game opens on its own (team invites...) with Escape
-    "end_with_hearthstone": True,   # end a run with the hearthstone when one is at hand, else walk
+    "end_with_hearthstone": True,   # to end on a map without monsters (_finish_safe only), go home with the hearthstone first
+                                    # when one is at hand (off: walk there); every other ending ignores it
     # Character settings, Triggers (engine/triggers.py): Tools jobs run by themselves before a farming
     # run starts / after one finished. Every job has a tick per stage, the two independent.
     "sell_shards_before_farming": False,  # the game menu's Sell shards now, before a farming run starts
@@ -156,8 +190,8 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "flee_on_panic": False,   # farming: hearthstone to town, heal, come back when HP stays under panic_below
     "respawn": "city",        # after dying: back to the city; "map" exists but isn't offered
     "use_resurrection_crystal": False,  # respawn with Resurrection Crystals (bag items: only if allowed)
-    "stop_on_deaths": True,   # stop the run after dying max_deaths times (off: farm on, however often)
-    "max_deaths": 3,          # stop the run after dying this many times (0 also means never)
+    "stop_on_deaths": True,   # stop the run at the max_deaths-th death (off: farm on, however often)
+    "max_deaths": 3,          # the run goes on after each death but the last: it stops at this one (0 also means never)
     "panic_after": 3.0,       # ...for this many seconds
     "stop_when_out_of_potions": True,  # the last red (or blue) potion is gone: end the run (restocked ones excepted)
     "walk_diagonal": True,    # walk on the slant across open ground (both direction keys held at once)
@@ -192,7 +226,7 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "xp_card_pause": False,   # ... and pause it while a farming run is away from the monsters
     "skills_by_slot": True,   # press attack skills through the game's own key method (agent 45), not the keyboard
     "menu_keys_retry": False,  # menus the game ignores: a moment before each choice, and once more with the keys
-    "set_modes": True,        # before farming, set the game's modes below
+    "set_modes": True,        # before farming, set the game's PK mode below (off: the PK mode is left as it is)
     "pk_key": "b",            # cycles the PK mode
     "pk_mode": 1,             # PK_MODES index: pacifist mode with counterattack
     "target_mode_key": "v",   # cycles who the target key picks
@@ -205,6 +239,11 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "use_transport": True,    # cable cars and teleport circles when travelling
     "speed_beast": "auto",    # fusion beast to travel on: "auto" the fastest Swift one, "none", or its name
     "fight_beast": "none",    # fusion beast to fight as: "none" (most players, for long farms), "auto", or its name
+    # Farming inside a danger zone (engine/zonefarm), only when protected: the Poison Immunity talent
+    # in the swamp, or fight_beast as a Fierce fusion beast.
+    "hazard_farm": False,
+    "hazard_exit_power": 10,  # leave the zone when fusion power drops to this (6 to 90)
+    "hazard_back_power": 100,  # go back in once it is back to this (20 to 100, at least 10 above the leave line)
     "pets": [],               # pets in order, [{"name", "use"}]: the first ticked one that is ready comes out
     # Talents (engine/talents.py): off until the player ticks it - every reset costs 200 arnebia a point.
     "farm_talents": False,    # put on farm_talent_list at a talent master before a run farms
@@ -278,7 +317,13 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "use_combos": True,       # skill combos from the activated talents and the skill texts (engine/combos.py)
     "use_airships": True,     # airships too (they may cost Arnebia)
     "vip": False,             # VIPs ride cable cars and airships free (the menu's free entry)
-    "use_travel_items": False, # teleport stones / hearthstone from the bag: only when the player allows (off: never)
+    "use_travel_items": False, # teleport stones / hearthstone from the bag, on the bot's own: in the planned route,
+                               # as the last way out of a stuck walk and out of a danger zone or Polson Wetland
+                               # (travel.stones_allowed reads it, nobody else).
+                               # Off: never, however stuck (the walk then stops the run and says why). What the
+                               # player asks for by name needs no box: the end of a run on the hearthstone, "End the
+                               # run with the hearthstone", the flight at low HP, a script's `hearthstone` and `use`,
+                               # the `home` message
     "use_teleport_skills": True,  # a Mage's / Elf's teleport skill (mana only, no item): when it saves walking
     "hearth_home": "",        # the square the hearthstone takes this character to (learned)
     "action_menu_key": "lctrl+enter",   # the game's Action menu (W_LOCAL_OPTION): has "leave" in instances
@@ -324,7 +369,10 @@ class AppSettings(BaseModel):
     construction_lines: bool = APP_DEFAULTS["construction_lines"]
     construction_taken: bool = APP_DEFAULTS["construction_taken"]
     construction_publish: bool = APP_DEFAULTS["construction_publish"]
-    construction_long: bool = APP_DEFAULTS["construction_long"]
+    construction_highlands_first: bool = APP_DEFAULTS["construction_highlands_first"]
+    construction_announcement: bool = APP_DEFAULTS["construction_announcement"]
+    construction_broadcast: bool = APP_DEFAULTS["construction_broadcast"]
+    construction_system: bool = APP_DEFAULTS["construction_system"]
     check_updates: bool = APP_DEFAULTS["check_updates"]
     skip_version: str = APP_DEFAULTS["skip_version"]
     update_channel: Literal["master", "dev"] = APP_DEFAULTS["update_channel"]
@@ -332,6 +380,9 @@ class AppSettings(BaseModel):
     log_max_mb: int = APP_DEFAULTS["log_max_mb"]
     log_backups: int = APP_DEFAULTS["log_backups"]
     mcp_control: bool = APP_DEFAULTS["mcp_control"]
+    mcp_web: bool = APP_DEFAULTS["mcp_web"]
+    mcp_web_url: str = APP_DEFAULTS["mcp_web_url"]
+    mcp_web_port: int = APP_DEFAULTS["mcp_web_port"]
     mcp_raw_agent: bool = APP_DEFAULTS["mcp_raw_agent"]
 
 
@@ -346,6 +397,7 @@ class Profile(BaseModel):
     move_keys: dict[str, str] = PROFILE_DEFAULTS["move_keys"]
     target_keys: dict[str, str] = PROFILE_DEFAULTS["target_keys"]
     attack_keys: list[str] = PROFILE_DEFAULTS["attack_keys"]
+    keys_by_hand: list[str] = PROFILE_DEFAULTS["keys_by_hand"]
     attack_gap: float = PROFILE_DEFAULTS["attack_gap"]
     attack_range: Auto = PROFILE_DEFAULTS["attack_range"]
     attack_style: str = PROFILE_DEFAULTS["attack_style"]
@@ -463,6 +515,9 @@ class Profile(BaseModel):
     use_transport: bool = PROFILE_DEFAULTS["use_transport"]
     speed_beast: str | bool = PROFILE_DEFAULTS["speed_beast"]
     fight_beast: str | bool = PROFILE_DEFAULTS["fight_beast"]
+    hazard_farm: bool = PROFILE_DEFAULTS["hazard_farm"]
+    hazard_exit_power: int = PROFILE_DEFAULTS["hazard_exit_power"]
+    hazard_back_power: int = PROFILE_DEFAULTS["hazard_back_power"]
     pets: list[Any] = PROFILE_DEFAULTS["pets"]
     farm_talents: bool = PROFILE_DEFAULTS["farm_talents"]
     farm_talent_list: list[str] = PROFILE_DEFAULTS["farm_talent_list"]
@@ -543,6 +598,7 @@ _lock = threading.RLock()
 # _load()'s answer about the file: read, not there, broken (kept aside, defaults), or there but
 # unreadable right now (defaults that must never be saved over it)
 OK, MISSING, CORRUPT, UNREADABLE = "ok", "missing", "corrupt", "unreadable"
+_UNREADABLE_READ = "can't read %s right now, so what it holds is not known - close whatever holds it and try again"
 _UNREADABLE_SAVE = "can't read %s, so nothing was saved over it - close whatever holds it and try again"
 
 
@@ -555,6 +611,21 @@ class Saved(dict[str, Any]):
     def __init__(self, data: Mapping[str, Any]) -> None:
         super().__init__(data)
         self.base: dict[str, Any] = copy.deepcopy(dict(data))
+        self.held_back: dict[str, Any] = {}      # what set_for_now() hides: see _write
+        self.active: set[str] = set()            # the keys it has set for now
+
+
+def working_copy(p: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of p to change and save, that still remembers what the file held when p was read: saving
+    it writes only what was changed in it (see Saved), where dict(p) would write every value it was
+    read with, over whatever was saved meanwhile."""
+    if not isinstance(p, Saved):
+        return dict(p)
+    mine = Saved(p)
+    mine.base = copy.deepcopy(p.base)
+    mine.held_back = copy.deepcopy(p.held_back)
+    mine.active = set(p.active)
+    return mine
 
 
 def set_not_saved(p: dict[str, Any], key: str, value: Any) -> None:
@@ -563,6 +634,37 @@ def set_not_saved(p: dict[str, Any], key: str, value: Any) -> None:
     p[key] = value
     if isinstance(p, Saved):
         p.base[key] = copy.deepcopy(value)
+
+
+def set_for_now(p: dict[str, Any], values: Mapping[str, Any]) -> Callable[[], None]:
+    """Set values no save of p writes, until the returned function puts back what was there. p stays
+    the same object, so what a run learns and saves meanwhile is written alone and kept after."""
+    base = p.base if isinstance(p, Saved) else {}
+    before = [(k, k in p, p.get(k), k in base, copy.deepcopy(base.get(k))) for k in values]
+    mine: set[str] = set()          # the keys this call is the first to set (set twice: the first holds)
+    for key, value in values.items():
+        if isinstance(p, Saved) and key not in p.active:
+            mine.add(key)
+            p.active.add(key)
+            if key in p:
+                p.held_back[key] = copy.deepcopy(p[key])
+        set_not_saved(p, key, value)
+
+    def back() -> None:
+        for key, had, value, had_base, base_value in before:
+            if had:
+                p[key] = value
+            else:
+                p.pop(key, None)
+            if isinstance(p, Saved):
+                if key in mine:
+                    p.held_back.pop(key, None)
+                    p.active.discard(key)
+                if had_base:
+                    p.base[key] = base_value
+                else:
+                    p.base.pop(key, None)
+    return back
 
 
 def _changes(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]] | None:
@@ -658,6 +760,8 @@ def _write(path: str, data: Mapping[str, Any], current: Callable[[], tuple[dict[
         out: dict[str, Any]
         if changes is None or how != OK:
             out = copy.deepcopy(dict(data))
+            if isinstance(data, Saved):
+                out.update(copy.deepcopy(data.held_back))
         else:
             changed, removed = changes
             out = {k: v for k, v in now.items() if k not in removed}
@@ -682,6 +786,17 @@ def load_app() -> dict[str, Any]:
         return Saved(_load_app()[0])
 
 
+def load_app_strict() -> dict[str, Any]:
+    """load_app, but OSError when settings.json is there and can't be read right now: load_app then
+    hands back the defaults, which a reader that acts on a saved list must not take for the
+    player's own values."""
+    with _lock:
+        data, how = _load_app()
+        if how == UNREADABLE:
+            raise OSError(_UNREADABLE_READ % paths.SETTINGS)
+        return Saved(data)
+
+
 def save_app(data: dict[str, Any]) -> None:
     """Save the app settings: a dict from load_app() saves only the values changed since it was read
     (or last saved), onto what the file holds now - see Saved."""
@@ -703,7 +818,6 @@ def update_app(changes: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _PROFILE_ID_SEPARATOR = "\x1f"
-_PROFILE_ID_KEY = "_unclefarmer_character_identity"
 # What the bot learns lives next to the profiles (entrances, weights, teleports, landings, guards,
 # level tops): never a character, so never in the list of profiles.
 LEARNED_PREFIX = "_learned_"
@@ -741,14 +855,23 @@ def live_profile(name: str, entity_id: object, server: str = "") -> str:
     return labelled[0] if len(labelled) == 1 else key
 
 
+def run_key(given: str | None, observed: str) -> str:
+    """The profile key a run files its character under: the key the run was given when it names a
+    server and the same character the game shows, else the key read live from the game (observed:
+    live_profile). A name-only or id-only key the window gave is replaced by the live one, so what
+    the run learns is kept under one key. The walking window's route is planned under the same key."""
+    if given and same_character(given, observed) and profile_server(given):
+        return given
+    return observed
+
+
 def _server_profiles(name: str, entity_id: str) -> list[str]:
     """The profile keys with a server saved for this name and id (Name--<server>--<id>.json)."""
     pattern = glob.escape(paths.safe_name(name)) + "--*--" + glob.escape(paths.safe_name(entity_id)) + ".json"
     found: list[str] = []
     for path in glob.glob(os.path.join(glob.escape(paths.PROFILES), pattern)):
         try:
-            with open(path, encoding="utf-8") as f:
-                data: object = json.load(f)
+            data: object = json.read(path)          # (utf-8-sig: a profile saved with Notepad starts with a byte order mark)
         except (OSError, ValueError):
             continue
         identity: object = data.get(_PROFILE_ID_KEY) if json.is_object(data) else None
@@ -901,8 +1024,7 @@ def profiles() -> list[str]:
         path = os.path.join(paths.PROFILES, filename)
         data: object = None
         try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
+            data = json.read(path)          # (utf-8-sig: a profile saved with Notepad starts with a byte order mark)
             identity: object = data.get(_PROFILE_ID_KEY) if json.is_object(data) else None
         except (OSError, ValueError):
             identity = None
@@ -916,8 +1038,8 @@ def profiles() -> list[str]:
 
 
 def _a_profile(data: object) -> bool:
-    """A file's JSON is a character's profile: its identity, or the keys every saved profile holds."""
-    return json.is_object(data) and (_PROFILE_ID_KEY in data or "attack_keys" in data or "pk_mode" in data)
+    """A file's JSON is a character's profile: it holds one of the PROFILE_MARKS."""
+    return json.is_object(data) and any(mark in data for mark in PROFILE_MARKS)
 
 
 def _load_profile(character: str) -> tuple[dict[str, Any], str]:
@@ -963,6 +1085,18 @@ def _upgrade_xp_cards(p: dict[str, Any]) -> None:
         p["xp_cards"] = [s] if s else []
 
 
+# Keys the bot presses whenever it needs them: an empty one would press nothing (or fail) in the middle of a run.
+ALWAYS_PRESSED_KEYS = ("enter_key", "esc_key", "discard_key", "action_menu_key", "teleport_key")
+
+
+def _upgrade_empty_keys(p: dict[str, Any]) -> None:
+    """A key the bot always presses that was saved or imported empty (or not text) goes back to its default."""
+    for key in ALWAYS_PRESSED_KEYS:
+        v = p.get(key)
+        if not isinstance(v, str) or not v.strip():
+            p[key] = PROFILE_DEFAULTS[key]
+
+
 def _upgrade(p: dict[str, Any]) -> dict[str, Any]:
     """A profile saved by an older version, brought up to date: each step below once, in order."""
     for step in UPGRADES:
@@ -990,8 +1124,6 @@ def _upgrade_choices(p: dict[str, Any]) -> None:
     for k in ("hp_key", "mp_key"):
         if p.get(k) in ("num1", "num2"):      # the old default pressed the keypad, which does nothing
             p[k] = "auto"
-    if isinstance(p.get("attack_range"), (int, float)) and p["attack_range"] == 5.0:
-        p["attack_range"] = "auto"
 
 
 def _upgrade_shard_lists(p: dict[str, Any]) -> None:
@@ -1082,6 +1214,15 @@ def _upgrade_class_reach(p: dict[str, Any]) -> None:
         p["class_reach"] = True
 
 
+def _fill_empty_numbers(p: dict[str, Any]) -> None:
+    """A number the player emptied by hand in the file (null) is the default again: the windows and the
+    fight, the sheet and the bag reads all take these as numbers (the model lets null through for the
+    older profiles the steps above bring up to date)."""
+    for key in ("no_damage_timeout", "sheet_every", "bag_full_at"):
+        if p.get(key) is None:
+            p[key] = copy.deepcopy(PROFILE_DEFAULTS[key])
+
+
 UPGRADES: list[Callable[[dict[str, Any]], None]] = [
     _upgrade_choices, _upgrade_shard_lists, _upgrade_potions, _upgrade_pet_potions,
     # Before 2026-10-04 night the sheet was the only way to read MP and opened every minute (every
@@ -1102,7 +1243,24 @@ UPGRADES: list[Callable[[dict[str, Any]], None]] = [
     # a supply or a bag that needs a town is seen to by the farm loop itself anyway.
     _upgrade_once("skip_before_ticked", "skip_before_on_farm", (False, None), True),
     _upgrade_low_hp,
+    # "Items with no rule: touch only what this run picked up" was ticked by default while it had no
+    # effect. Gathering follows it now, so it is off until the player ticks it: a profile saves every
+    # value, so a saved true is only that old default. Unticked once; a tick made after this stays.
+    _upgrade_once("only_this_run_unticked", "only_this_run", (True,), False),
+    _fill_empty_numbers,
+    _upgrade_empty_keys,
 ]
+
+# The marks the one-time changes of a default above leave in a profile. A plain file without one of the
+# SAVED_PROFILE_KEYS is no profile an older version saved: what it names was chosen, so its import starts
+# with those changes marked as made (read_profile_import).
+ONE_TIME_MARKS = ("shard_lists", "potions_auto", "pet_potions_auto", "sheet_quiet", "no_damage_quick",
+                  "bag_really_full", "class_reach", "skip_before_ticked", "low_hp_defaults",
+                  "only_this_run_unticked")
+# What tells a profile as the app saved it from a file written by hand for a few choices: the app saves
+# every value, these three since its first version, and a hand-made file hardly names them all. One of
+# them proves nothing: the attack keys or the PK mode alone (PROFILE_MARKS) are a likely thing to write.
+SAVED_PROFILE_KEYS = ("attack_keys", "hp_key", "sheet_every")
 
 
 def save_profile(character: str, data: dict[str, Any]) -> None:
@@ -1146,51 +1304,185 @@ def export_profile(character: str, path: str) -> None:
                      "character": character, "settings": profile}, indent=2)
 
 
+_BLANK = " \t\r\n\ufeff"         # what a file that holds "nothing" can hold: spaces, line ends, a stray byte order mark
+
+
+def _read_json_file(path: str) -> Any:
+    """The JSON of a file the player picked for an import, or a ValueError that says in plain words why
+    not. The bytes go to json, which takes UTF-8 (a byte order mark from Notepad too), UTF-16 and UTF-32
+    (what Notepad's "Unicode" and PowerShell's > write), so those files read as they are."""
+    def read_all() -> bytes:
+        with open(path, "rb") as f:
+            return f.read()
+    try:
+        raw: bytes = json.retrying(read_all)
+    except OSError as e:
+        raise ValueError(_("couldn't read the file: {err}", err=e)) from None
+    try:
+        found = json.loads(raw)
+    except UnicodeDecodeError:           # (an ANSI file with accents, or no text at all; a ValueError, so it comes first)
+        raise ValueError(_("couldn't read the file: {err}",
+                           err=_("it isn't text saved as UTF-8. In Notepad, use Save As and choose UTF-8 in the "
+                                 "Encoding box"))) from None
+    except RecursionError:                 # (thousands of nested brackets: not anybody's settings, and not a ValueError)
+        raise ValueError(_("this isn't a character-settings file")) from None
+    except json.JSONDecodeError as e:      # (the parser's own text is English and says "char 31"; say it plainly instead)
+        if not e.doc.strip(_BLANK):
+            why = _("it is empty")
+        else:
+            why = _("it isn't a valid JSON file (line {line}, column {column})", line=e.lineno, column=e.colno)
+        raise ValueError(_("couldn't read the file: {err}", err=why)) from None
+    except ValueError:                     # (anything else the parser refuses, such as a number of thousands of digits)
+        raise ValueError(_("couldn't read the file: {err}", err=_("it isn't a valid JSON file"))) from None
+    if _nested_deeper_than(found, MAX_NESTING):
+        raise ValueError(_("this isn't a character-settings file"))
+    return found
+
+
+def _nested_deeper_than(value: object, limit: int) -> bool:
+    """Whether objects and lists inside each other go more than *limit* levels down (the value itself
+    being level 1). Walked a level at a time, with no recursion: the value is what must not be trusted
+    with the stack."""
+    level: list[Any] = [value] if isinstance(value, (dict, list)) else []
+    depth = 1
+    while level:
+        if depth > limit:
+            return True
+        below: list[Any] = []
+        for holder in level:
+            inside = cast(dict[str, Any], holder).values() if isinstance(holder, dict) else cast(list[Any], holder)
+            below.extend(item for item in inside if type(item) in (dict, list))      # (what JSON holds: no subclasses)
+        level = below
+        depth += 1
+    return False
+
+
+def _looks_like_the_apps_settings() -> str:
+    return _("this looks like the application's settings file (settings.json), not a character's. To make a file "
+             "that can be imported, open the Character menu and choose Export character settings")
+
+
+def _looks_like_a_plan() -> str:
+    return _("this looks like a plan, not a character's settings. To import a plan, go to the Plans tab, press the "
+             "Applications key on the list and choose Import. To make a character's file, open the Character menu "
+             "and choose Export character settings")
+
+
+def _like_the_apps_settings(raw: dict[str, Any]) -> bool:
+    """It holds keys that only the app's settings have (they share a few names with a profile)."""
+    return len(raw.keys() & (APP_DEFAULTS.keys() - PROFILE_DEFAULTS.keys())) >= LOOK_ALIKE_KEYS
+
+
+def _like_a_plan(raw: dict[str, Any]) -> bool:
+    """It holds keys that only a plan has (a plan shares a few names with a profile)."""
+    from .engine.plan import PLAN_DEFAULTS
+    return len(raw.keys() & (PLAN_DEFAULTS.keys() - PROFILE_DEFAULTS.keys())) >= LOOK_ALIKE_KEYS
+
+
+def _some_choices(raw: dict[str, Any]) -> bool:
+    """A plain file with only some of a character's choices: at least one that neither the app's settings
+    nor a plan has, and not looking like either of them. What one character learnt
+    (CHARACTER_SPECIFIC_PROFILE_KEYS) is no choice: an import leaves it out."""
+    from .engine.plan import PLAN_DEFAULTS
+    own = PROFILE_DEFAULTS.keys() - APP_DEFAULTS.keys() - PLAN_DEFAULTS.keys() - CHARACTER_SPECIFIC_PROFILE_KEYS
+    return bool(raw.keys() & own) and not _like_the_apps_settings(raw) and not _like_a_plan(raw)
+
+
+def _not_a_character_file(raw: dict[str, Any]) -> str:
+    """The sentence for a JSON object that is no character's settings: when the file is plainly another
+    file of the app (a plan export, the app's settings, a plan) it says which and where a file that can
+    be imported comes from, else the general text."""
+    from .engine.plan import PLAN_EXPORT_FORMAT
+    if "format" in raw:
+        if raw["format"] == PLAN_EXPORT_FORMAT:
+            return _looks_like_a_plan()
+        return _("this isn't an Uncle Farmer character-settings file")
+    if _like_the_apps_settings(raw):
+        return _looks_like_the_apps_settings()
+    if _like_a_plan(raw):
+        return _looks_like_a_plan()
+    return _("this JSON file doesn't contain any character settings")
+
+
 def read_profile_export(path: str) -> tuple[str, dict[str, Any]]:
+    """The character name and the settings of a file to import (see read_profile_import)."""
+    source, profile, _left_out = read_profile_import(path)
+    return source, profile
+
+
+def read_profile_import(path: str) -> tuple[str, dict[str, Any], bool]:
     """Read a portable export or an ordinary existing profile without changing a profile.
+    The third value is True when the file leaves some player choices out: they take their defaults.
 
     Before this feature existed, profiles were the portable format: players naturally keep and
     share ``profiles\\<character>.json``.  Those files remain supported.  An envelope is still
     preferred for new exports because it carries the source character and an explicit version.
+
+    What is accepted: a JSON object that is either an export (the format and the version of
+    PROFILE_EXPORT_FORMAT, a character name and its settings: no mark of a profile needed, it is
+    ours) or a plain file, which has no ``format``: one that holds a mark of a profile (one of the
+    PROFILE_MARKS, whatever else it holds) or one with only some of a character's choices
+    (_some_choices).  Anything else is refused with a ValueError, whose text says what the file looks
+    like when it is another file of the app (settings.json, a plan).  An import replaces all of a
+    character's choices: a file must not be taken for a profile because it shares a name with one (the
+    app's settings share game_speech, a plan drop_keep_minutes and level_keep_xp), and the choices a
+    file doesn't name go back to their defaults. What a plain file does name is taken as written
+    (ONE_TIME_MARKS), unless it is a profile as the app saved it (it holds all the SAVED_PROFILE_KEYS):
+    that one, like an export, is brought up to date as when it is loaded.
+
+    A file that cannot be read (missing, empty, not text, not JSON) or that nests more than
+    MAX_NESTING levels is refused in plain words as well, never with the parser's own text and never
+    with an error that is not a ValueError.
     """
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            raw = json.load(f)
-    except (OSError, ValueError) as e:
-        raise ValueError("couldn't read the file: %s" % e) from None
+    raw = _read_json_file(path)
     if not json.is_object(raw):
-        raise ValueError("this isn't a character-settings file")
+        raise ValueError(_("this isn't a character-settings file"))
     if "format" in raw:
         if raw.get("format") != PROFILE_EXPORT_FORMAT:
-            raise ValueError("this isn't an Uncle Farmer character-settings file")
+            raise ValueError(_not_a_character_file(raw))
         if raw.get("version") != PROFILE_EXPORT_VERSION:
-            raise ValueError("this character-settings file is from an unsupported version")
+            raise ValueError(_("this character-settings file is from an unsupported version"))
         source = raw.get("character")
         data = raw.get("settings")
         if not isinstance(source, str) or not source.strip():
-            raise ValueError("the character-settings file has no character name")
+            raise ValueError(_("the character-settings file has no character name"))
         if not json.is_object(data):
-            raise ValueError("the character-settings file has no settings")
+            raise ValueError(_("the character-settings file has no settings"))
     else:
-        # A plain profile must actually contain at least one recognised profile choice.  Without
-        # this a settings.json or any unrelated JSON object would silently become default profile
-        # settings at import time.
-        if not set(raw).intersection(PROFILE_DEFAULTS):
-            raise ValueError("this JSON file doesn't contain character settings")
+        # A plain file: one with a mark of a profile (PROFILE_MARKS), or with only some of a character's
+        # choices (_some_choices): the import question says when every other choice goes back to its
+        # default (see import_confirmation). The app's settings.json and plans are refused:
+        # they share a few names with a profile (game_speech, drop_keep_minutes, level_keep_xp), and
+        # without this an unrelated JSON object would silently become default profile settings.
+        if not _a_profile(raw) and not _some_choices(raw):
+            raise ValueError(_not_a_character_file(raw))
         data = raw
         base = os.path.basename(path)
         source = base[:-len(".unclefarmer-profile.json")] if base.endswith(".unclefarmer-profile.json") \
                  else os.path.splitext(base)[0]
+        identity = raw.get(_PROFILE_ID_KEY)
+        if isinstance(identity, str) and identity.strip():
+            # the saved profile of an identified character is that character's own key, as an export
+            # names it ("Hero--S1--7" is only the name of its file, and the key of no profile); read
+            # here, before _drop_character_specific takes the identity out of what is imported
+            source = identity
     try:
         # Validate every known field before a caller asks to replace anything.  Extra fields are
         # retained by Profile so a newer Uncle Farmer can share settings with an older one.
         profile = Profile.model_validate({**copy.deepcopy(PROFILE_DEFAULTS), **copy.deepcopy(data)}).model_dump()
     except ValidationError as e:
         fields = ", ".join(str(err["loc"][0]) for err in e.errors() if err["loc"])
-        raise ValueError("the character-settings file has invalid setting%s: %s" %
-                         ("s" if "," in fields else "", fields or "data")) from None
+        if "," in fields:
+            raise ValueError(_("the character-settings file has invalid settings: {fields}", fields=fields)) from None
+        raise ValueError(_("the character-settings file has an invalid setting: {fields}",
+                           fields=fields or _("data"))) from None
+    except RecursionError:       # (MAX_NESTING keeps a file out of this; a stack already deep leaves little room)
+        raise ValueError(_("this isn't a character-settings file")) from None
     _drop_character_specific(profile)
-    return str(source).strip(), _upgrade(profile)
+    left_out = set(PROFILE_DEFAULTS) - CHARACTER_SPECIFIC_PROFILE_KEYS - set(data)
+    if "format" not in raw and not all(key in raw for key in SAVED_PROFILE_KEYS):
+        profile.update(dict.fromkeys(ONE_TIME_MARKS, True))      # (written by hand: kept as written)
+    return str(source).strip(), _upgrade(profile), bool(left_out)
 
 
 def import_profile(character: str, imported: dict[str, Any]) -> None:
@@ -1204,4 +1496,6 @@ def import_profile(character: str, imported: dict[str, Any]) -> None:
     for key in CHARACTER_SPECIFIC_PROFILE_KEYS:
         if key in current:
             profile[key] = current[key]
+        else:
+            profile.pop(key, None)          # (a destination that has none of its own gets none of the source's)
     save_profile(character, profile)

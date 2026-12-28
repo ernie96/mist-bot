@@ -4,6 +4,7 @@ open window's end (gui/remote.py), with a pretend game behind it (simgame.py).""
 from __future__ import annotations
 
 import collections
+import datetime
 import io
 import json
 import os
@@ -23,6 +24,7 @@ from unclefarmer.engine import logout
 
 pytest.importorskip("wx")
 from unclefarmer.gui import remote  # noqa: E402
+from unclefarmer.gui.mainparts.lostitems import LostItemsMixin  # noqa: E402
 
 
 class Window:
@@ -62,8 +64,28 @@ class Window:
     def fill_runs(self, select: Any = None) -> None:
         self.listed.append(select)
 
+    lost_pending = False
+    scheduler: Any = None
+    chain_state: Any = None
+    into_zones = False
+    lost_scheduler = LostItemsMixin.lost_scheduler
+    lost_found = LostItemsMixin.lost_found
+    lost_disable = LostItemsMixin.lost_disable
+    restore_lost = LostItemsMixin.restore_lost
+    refresh_chain_rows = LostItemsMixin.refresh_chain_rows
+
+    def now(self) -> datetime.datetime:
+        return datetime.datetime.now()
+
+    def on_log(self, text: str, *_more: Any) -> None:
+        self.add_line(text)
+
+    def refresh_games(self) -> None:
+        pass
+
     def errand_on(self, pid: int, text: str, title: str, walk: bool = False,
-                  expect: str | None = None) -> str | None:
+                  expect: str | None = None, into_zones: bool = False) -> str | None:
+        self.into_zones = into_zones
         self.errands.append((pid, text, title, walk))
         self.expected.append(expect)
         return None
@@ -310,11 +332,6 @@ class FullWindow(Window):
         self.messengers: dict[int, Any] = {}
         self.started: list[Any] = []
         self.stopped: list[Any] = []
-
-    @staticmethod
-    def now() -> Any:
-        import datetime as dt
-        return dt.datetime.now()
 
     def live_tally(self, character: str) -> None:
         return None
@@ -856,6 +873,55 @@ def test_keyboard_profiles_are_saved_checked_and_deleted(piped: Callable[[Window
     assert b.call("delete_keyboard_profile", {"name": "Farm", "confirm": True})["ok"] is True
     assert "Farm" not in settings.load_profile("Simchar")["keyboard_profiles"]
     assert b.call("delete_keyboard_profile", {"name": "Farm", "confirm": True})["ok"] is False
+
+
+def test_what_a_deleted_script_leaves_is_disabled_listed_and_repaired(
+        piped: Callable[[Window], mcpserver.Bridge], monkeypatch: pytest.MonkeyPatch) -> None:
+    """As upstream's own deletion does, but the answer says it: no box opens on the player's screen."""
+    from unclefarmer.gui.mainparts import lostitems
+    def box(*_args: Any) -> None:
+        raise AssertionError("a box was opened")
+    monkeypatch.setattr(lostitems, "warn", box)
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    for name in ("Prep", "Other"):
+        assert b.call("save_script", {"name": name, "text": "wait 1"})["ok"] is True
+    settings.save_profile("Simchar", settings.load_profile("Simchar"))
+    step = {"action": "script:Prep", "delay": 0, "enabled": True}
+    made = b.call("set_triggers", {"character": "Simchar", "stage": "before", "steps": [step]})
+    assert made["ok"] is True, made["text"]
+    gone = b.call("delete_plan", {"name": "Prep", "type": "script", "confirm": True})
+    assert gone["ok"] is True and "Disabled, not deleted" in gone["text"]
+    rows = b.call("disabled_items", {})["data"]
+    assert len(rows) == 1 and rows[0]["disabled"] is True and rows[0]["named"] == "script:Prep"
+    assert "script:Other" in rows[0]["choices"] and rows[0]["can_enable"] is False
+    fix = {"id": rows[0]["id"]}
+    assert b.call("repair_disabled_item", {**fix, "action": "enable"})["ok"] is False      # it isn't there again
+    assert b.call("repair_disabled_item", {**fix, "action": "choose", "item": "script:Nope"})["ok"] is False
+    assert b.call("repair_disabled_item", {**fix, "action": "choose", "item": "script:Other"})["ok"] is True
+    assert b.call("disabled_items", {})["data"] == []
+    assert b.call("repair_disabled_item", {**fix, "action": "keep"})["ok"] is False        # gone from the list
+
+
+def test_a_frozen_game_is_ended_and_danger_zones_are_asked_for(piped: Callable[[Window], mcpserver.Bridge],
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(pid=os.getpid(), character="Simchar")
+    w.s["mcp_control"] = True
+    b = piped(w)
+    closed: list[tuple[list[int], bool]] = []
+
+    def close(pids: list[int], force: bool = False) -> list[int]:
+        closed.append((pids, force))
+        return []
+    monkeypatch.setattr(remote.gameinstall, "close_games", close)
+    assert b.call("close_game", {"force": True})["ok"] is False                 # confirm
+    assert b.call("close_game", {"force": True, "confirm": True})["ok"] is True
+    assert closed == [([os.getpid()], True)]
+    assert b.call("run_script", {"text": "wait 1", "into_danger_zones": True})["ok"] is False
+    assert b.call("run_script", {"text": "wait 1", "mode": "errand"})["ok"] is True and w.into_zones is False
+    assert b.call("run_script", {"text": "wait 1", "mode": "errand", "into_danger_zones": True})["ok"] is True
+    assert w.into_zones is True
 
 
 def test_a_window_call_given_up_on_never_runs_late(monkeypatch: pytest.MonkeyPatch) -> None:

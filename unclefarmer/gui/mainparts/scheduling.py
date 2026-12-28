@@ -17,6 +17,7 @@ from ...engine.runner import Run
 from ...i18n import _
 from ..schedules import SchedulesDialog
 from .base import FrameParts, profile_of
+from .runs import chain_owns, owner_note
 
 TICK_MS = 20_000          # how often the schedules are looked at
 
@@ -32,6 +33,7 @@ class SchedulingMixin(FrameParts):
         self.schedule_timer.Start(TICK_MS)
         applog.bootup.note("schedules: %d, looked at every %d s" % (len(self.scheduler.items), TICK_MS // 1000))
         wx.CallAfter(self.schedule_tick)     # times missed while the app was closed are written down now
+        self.restore_lost(start=True)        # what a deleted plan had disabled, and its thing made again meanwhile
 
     @staticmethod
     def now() -> dt.datetime:
@@ -43,10 +45,12 @@ class SchedulingMixin(FrameParts):
         try:
             told = self.scheduler.tick(self.now(), self.start_scheduled)
         except OSError as e:          # the file couldn't be written: say so, try again next time
-            self.say(_("Couldn't save the schedules: {err}", err=e))
+            self.say(_("Couldn't save the schedules: {err}", err=e), event=True)
+            self.shutdown_if_idle()   # (a file that stays unwritable must not keep the shutdown from coming)
             return
         for _s, line in told:
-            self.say(line)
+            self.say(line, event=True)
+        self.shutdown_if_idle()       # a shutdown that waited for a chain, a transfer or a reopened game
 
     def scheduled_items(self) -> list[tuple[str, str]]:
         return ([("plan", n) for n in plans.names()] + [("script", n) for n in plans.script_names()]
@@ -57,8 +61,9 @@ class SchedulingMixin(FrameParts):
         """Start one due occurrence: (schedule.STARTED | WAIT | FAILED, what happened)."""
         item = schedule.item_of(s)
         if item not in self.scheduled_items():
+            kinds = {"plan": _("plan"), "script": _("script"), "tool": _("tool"), "trigger": _("farming list")}
             return schedule.FAILED, _("the {kind} {name} doesn't exist any more",
-                                      kind=_("plan") if item[0] == "plan" else _("script"), name=item[1])
+                                      kind=kinds.get(item[0], _("script")), name=item[1])
         who = s["character"].strip().casefold()
         candidates = [profile for profile, _email in settings.automatic_login_profiles()
                       if who in (profile.casefold(), settings.profile_display(profile).casefold(),
@@ -68,13 +73,19 @@ class SchedulingMixin(FrameParts):
             pid, waiting = self.automatic_login_window(target)
             if pid is None:
                 return schedule.WAIT, waiting
-        else:                                    # older schedules stored a plain character name
-            pid = next((g[0] for g in self.games if settings.profile_name(g[1]).casefold() == who), None)
+        else:
+            exact = [(game_pid, key) for game_pid, key, _ in self.games if key and key.casefold() == who]
+            # Older schedules used a display or plain name. Two characters with that name are ambiguous.
+            matches = exact or [(game_pid, key) for game_pid, key, _ in self.games if key and who in
+                                (settings.profile_display(key).casefold(), settings.profile_name(key).casefold())]
+            pid, target = matches[0] if len(matches) == 1 else (None, None)
         if pid is None:
             return schedule.WAIT, _("{who} isn't logged in to one available game", who=s["character"])
         busy = self.runs.get(pid)
         if busy is not None:
             return schedule.WAIT, _("{who}'s game is busy with {what}", who=s["character"], what=busy.title)
+        if chain_owns(self, pid, target):       # between two runs of a chain or a transfer: the same wait
+            return schedule.WAIT, owner_note(self, pid)
         answer = self.start(pid, item, remote=True, profile=target,
                             schedule_mark=(s["id"], schedule.stamp(due))) or ""
         run = self.runs.get(pid)
@@ -88,7 +99,9 @@ class SchedulingMixin(FrameParts):
         mark: tuple[str, str] | None = getattr(run, "schedule", None)
         if mark is None:
             return
-        if getattr(run, "failed", False) or reason.startswith(_("unexpected error: {err}", err="").rstrip()):
+        if getattr(run, "closed_by_force", False):
+            outcome = "stopped"         # the player ended its game's program: not an error, whatever the run saw
+        elif getattr(run, "failed", False) or reason.startswith(_("unexpected error: {err}", err="").rstrip()):
             outcome = schedule.FAILED
         elif run.ended_by_itself:
             outcome = "finished"
@@ -104,7 +117,7 @@ class SchedulingMixin(FrameParts):
         try:
             self.scheduler.ended(mark[0], mark[1], outcome, detail, self.now())
         except OSError as e:
-            self.say(_("Couldn't save the schedules: {err}", err=e))
+            self.say(_("Couldn't save the schedules: {err}", err=e), event=True)
 
     def open_autopilot(self) -> None:
         """Run, Autopilot: the logged-in character's day (Before farming, a plan, After farming),

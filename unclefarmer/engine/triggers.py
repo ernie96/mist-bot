@@ -18,20 +18,28 @@ Each stage runs at most once a run, however often it is asked.
 
 A deterministic preparation failure also prevents farming from starting. The player's Stop,
 a frozen game or a lost connection always ends the sequence. Scheduled stages use the same
-executor independently of the farming cycle."""
+executor independently of the farming cycle.
+
+A step whose script or keyboard profile was deleted is turned off (not removed) and keeps a "lost_item"
+mark saying what it named (engine/lost.py): it is an ordinary step that isn't enabled, so the run goes on
+without it - even a deterministic one, which no longer stops the run.
+
+A step of an action this version doesn't have (one a newer version added) stays in the list as it is, with the
+keys it has: it is shown in the lists, and when it is enabled and the run reaches it, it fails like any step
+(run_action says why): the list goes on, unless the step must succeed. Nothing is lost by saving the list."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 import math
 from typing import TYPE_CHECKING, Any
 
-from .. import jsonio
+from .. import jsonio, keepkeys, lostmark
 from ..errors import carry_on
 from ..i18n import N_, _
 from ..link import AgentError
 from . import activities, keyboard, town
-from .botparts.base import GameBroken, Stopped, WrongCharacter
+from .botparts.base import DayOver, GameBroken, GameLost, Stopped, WrongCharacter
 
 if TYPE_CHECKING:
     from .bot import Bot
@@ -50,23 +58,51 @@ TOOLS = tuple((a.key, a.label) for a in activities.ACTIVITIES if a.listed) + (
 
 
 MAX_DELAY = 3600.0       # seconds: a longer wait is a typo, not a plan (a schedule does long gaps)
+# The keys of a step this version reads and writes. A step read from a profile keeps any other key it holds (one a
+# newer version added), after these, so that editing and saving the list never loses it (keepkeys.py).
+STEP_KEYS = ("action", "delay", "enabled", "deterministic", lostmark.KEY)
 
 
 class TriggerFailed(Stopped):
     """A deterministic dependency failed; farming must not start after failed preparation."""
 
 
-def step(action: str, delay: object = 0, enabled: object = True, deterministic: object = False) -> dict[str, Any]:
+def check_action(action: str) -> None:
+    """ValueError (said) when this version has no such action: a tool, a saved script or a keyboard profile."""
     if action.startswith(keyboard.ACTION_PREFIX):
         keyboard.profile_name(action.removeprefix(keyboard.ACTION_PREFIX))
     elif action not in dict(TOOLS) and not (action.startswith("script:") and action[7:].strip()):
         raise ValueError(_("Choose a tool or a saved script."))
+
+
+def known(action: str) -> bool:
+    """This version has the action (it can run it, or say that the script it names is gone). A step of any other
+    action - one a newer version has - is kept in the list as it is, and not run (see sequence() and run_action())."""
+    try:
+        check_action(action)
+    except ValueError:
+        return False
+    return True
+
+
+def step(action: str, delay: object = 0, enabled: object = True, deterministic: object = False,
+         lost: object = "", foreign: bool = False) -> dict[str, Any]:
+    """One step as it is saved. lost: the step was turned off because the script or keyboard profile it
+    names was deleted (engine/lost.py): that "script:Name" or "keyboard:Name", kept only on a step that is
+    off. A value that isn't a usable mark (a hand-edited file) is no mark, never an error. foreign: the
+    action is one this version doesn't have (known() says so): the step is kept as it is, for the version
+    that has it; the rest of it is checked all the same."""
+    if not foreign:
+        check_action(action)
     if (isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0
             or delay > MAX_DELAY):
         raise ValueError(_("The delay must be between 0 and {most} seconds.", most=int(MAX_DELAY)))
     if not isinstance(enabled, bool) or not isinstance(deterministic, bool):
         raise ValueError(_("The trigger's enabled setting must be true or false."))
-    return {"action": action, "delay": float(delay), "enabled": enabled, "deterministic": deterministic}
+    row: dict[str, Any] = {"action": action, "delay": float(delay), "enabled": enabled, "deterministic": deterministic}
+    if not enabled and lostmark.valid(lost):
+        row[lostmark.KEY] = lost
+    return row
 
 
 def sequence(p: dict[str, Any], stage: str) -> dict[str, Any]:
@@ -85,8 +121,20 @@ def sequence(p: dict[str, Any], stage: str) -> dict[str, Any]:
     for row in cfg["steps"]:
         if not jsonio.is_object(row) or not isinstance(row.get("action"), str):
             raise ValueError(_("The trigger sequence settings are invalid."))
-        rows.append(step(row["action"], row.get("delay", 0), row.get("enabled", True), row.get("deterministic", False)))
-    return {"steps": rows}
+        # (a step of an action this version doesn't have stays in the list, shown and not run: a newer version
+        # added it. Its other keys are checked as any step's are)
+        got = step(row["action"], row.get("delay", 0), row.get("enabled", True), row.get("deterministic", False),
+                   row.get(lostmark.KEY, ""), foreign=not known(row["action"]))
+        got.update(keepkeys.unknown(row, STEP_KEYS))        # (after the keys it knows: they keep their checks)
+        rows.append(got)
+    return {"steps": rows, **keepkeys.unknown(cfg, ("steps",))}     # (a key of the list itself a newer version added)
+
+
+def lists(p: dict[str, Any], stages: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """The profile's trigger_sequences with these stages in it (the lists as a window holds them: sequence() and
+    the window give them back with the keys they had), and what else the profile has there kept as it is: a key of
+    the container, or a stage, that a newer version added."""
+    return {**stages, **keepkeys.unknown(p.get("trigger_sequences"), STAGES)}
 
 
 def setting(job: str, stage: str) -> str:
@@ -158,6 +206,11 @@ def step_farms(b: Bot, action: str) -> bool:
 
 
 def run_action(b: Bot, action: str) -> None:
+    if not known(action):
+        # a step a newer version put in the list: it stays there, and this version says it can't run it - an
+        # ordinary failure of that step, which stops the list only when the step must succeed
+        raise Stopped(_("this version doesn't have the action {action} (a newer version added it): turn the step off "
+                        "in Character settings, Triggers, or run it with the version that has it", action=action))
     if action in dict(JOBS):
         # Existing returns are counts, summaries or 'a trip was made', not success booleans.
         run_job(b, action)
@@ -195,6 +248,13 @@ def farms(nodes: list[Any], subs: dict[str, list[Any]] | None = None) -> bool:
     return False
 
 
+def only_checks(main: list[Any], subs: dict[str, list[Any]], on_stop: list[Any]) -> bool:
+    """A parsed script that does nothing but check: every line a job's "check" (a login line, and an
+    end_at line saying where to end, aside). Such a run changes nothing, so its end doesn't either."""
+    jobs = [n for n in main if getattr(n, "kind", "") not in ("end_at", "login")]
+    return bool(jobs) and not subs and not on_stop and all(getattr(n, "opts", {}).get("check") for n in jobs)
+
+
 def farms_public(nodes: list[Any], subs: dict[str, list[Any]] | None = None) -> bool:
     """Does a parsed script have a farm or follow line, however deep? Only killing monsters on public
     maps spends the day's drop time (a dungeon, gathering or a tool doesn't; following a leader does),
@@ -208,6 +268,26 @@ def farms_public(nodes: list[Any], subs: dict[str, list[Any]] | None = None) -> 
         for _cond, body in getattr(node, "branches", []) or []:
             todo.extend(body)
     return False
+
+
+def called_from(nodes: list[Any], subs: dict[str, list[Any]]) -> list[Any]:
+    """Lines and every sub they call (a `call` line, however deep in its blocks, and the calls those
+    subs make in turn): a sub no line reaches isn't in it, and a sub that calls itself is read once."""
+    out: list[Any] = list(nodes)
+    seen: set[str] = set()
+    todo: list[Any] = list(nodes)
+    while todo:
+        node = todo.pop()
+        if getattr(node, "kind", "") == "call":
+            name = getattr(node, "args", None)
+            if isinstance(name, str) and name in subs and name not in seen:
+                seen.add(name)
+                out.extend(subs[name])
+                todo.extend(subs[name])
+        todo.extend(getattr(node, "body", []) or [])
+        for _cond, body in getattr(node, "branches", []) or []:
+            todo.extend(body)
+    return out
 
 
 HERE = 0                 # first_farm_map: the first farm line names no map, so it farms where it stands
@@ -289,52 +369,104 @@ def _hours(seconds: float) -> str:
     return "%d h %02d min" % (minutes // 60, minutes % 60) if minutes >= 60 else "%d min" % minutes
 
 
+def _ends_stage(b: Bot, e: Stopped, stage: str, stopped: Callable[[], bool]) -> bool:
+    """Does this stop end the whole list? Stop, and a final one. But the daily stop, outside the
+    Before farming list, ends only the step it cut: those that farm nothing still run
+    (farming_window holds back one that farms)."""
+    day_over = isinstance(e, DayOver) and stage != "before"
+    if stopped() or (getattr(e, "final", False) and not day_over):
+        return True
+    if day_over:
+        b.day_pending = False
+    return False
+
+
+def _run_listed(b: Bot, job: str, places: dict[str, Any] | None, index: int,
+                farming_window: Callable[[], None] | None, log: Callable[..., None], after: bool = False) -> None:
+    """run_step for a step of a list: in the Before farming one, with the step's own place
+    (b.step_place), kept by its number for a run whose game is lost in the middle of the list. In
+    the After list (after), the daily stop is spent again once the step is over: farming_window
+    armed it for a step that farms, and it must not cut the next one."""
+    try:
+        if places is None:
+            run_step(b, job, farming_window, log)
+            return
+        b.step_place = places.setdefault("%d:%s" % (index, job), {})     # the step, not only its number
+        try:
+            run_step(b, job, farming_window, log)
+        finally:
+            b.step_place = None
+    finally:
+        if after:
+            b.daily_done = True
+
+
+def _done_before(leading: list[str], job: str, head: str, log: Callable[..., None]) -> bool:
+    """A step that a run cut off in the middle of the list had finished (leading: those still to be
+    found at the head of the list, in order): left out, and said. The first step that isn't one of
+    them - a list changed meanwhile - ends the skipping: every step from there on runs."""
+    if leading and leading[0] == job:
+        leading.pop(0)
+        log(_("{stage}, carrying on: {job} was done before the interruption", stage=head, job=what(job)))
+        return True
+    leading.clear()
+    return False
+
+
 def run_stage(b: Bot, stage: str, log: Callable[..., None], stopped: Callable[[], bool],
-              farming_window: Callable[[], None] | None = None) -> list[tuple[str, bool]]:
+              farming_window: Callable[[], None] | None = None, skip: Sequence[str] = (),
+              progress: Callable[[str], None] = lambda _job: None) -> list[tuple[str, bool]]:
     """Execute enabled steps in saved order, returning [(action, finished)] for attempted actions.
     A failed deterministic action raises TriggerFailed; unchecked ordinary failures continue.
     Stop/fatal connection errors end the stage. An interrupted delay propagates to the enclosing
     Run, so no subsequent action starts and cleanup plus scheduled history still run.
     farming_window (the runner's): called before a step that farms (step_farms); it raises
     Stopped when the day's farming is over and otherwise arms the daily stop for the step, so no
-    step farms across the drop-time reset. A delay alone may run past the daily stop."""
+    step farms across the drop-time reset. A delay alone may run past the daily stop.
+    A game lost, a broken one or another character in it ends either stage by raising: the run must
+    know its game was lost (after the list too, so it is opened again and the list taken up).
+    skip: the steps a run cut off in the middle of the list had finished (they are in this order at
+    its start, and left out); progress(job) is told after each step that is over, to keep the place."""
     rows: list[dict[str, Any]] = [row for row in steps(b.p, stage) if row["enabled"]]
     jobs = [row["action"] for row in rows]
     done: list[tuple[str, bool]] = []
     if not jobs:
         return done
     head = _("before farming") if stage == "before" else _("after farming")
+    places: dict[str, Any] | None = getattr(b, "before_places", None) if stage == "before" else None
+    leading = list(skip)
     for index, job in enumerate(jobs):
         if stopped():
             break
+        if _done_before(leading, job, head, log):
+            continue
         log(_("{stage}, automatically: {job}", stage=head, job=what(job)))
         try:
-            run_step(b, job, farming_window, log)
+            _run_listed(b, job, places, index, farming_window, log, stage == "after")
             done.append((job, True))
-        except (GameBroken, WrongCharacter):
+        except (GameBroken, WrongCharacter, GameLost):
             done.append((job, False))
-            if stage == "before":
-                raise
-            break
+            raise
         except Stopped as e:
             done.append((job, False))
-            if stopped() or getattr(e, "final", False):
-                if stage == "before":
+            if _ends_stage(b, e, stage, stopped):
+                if stage == "before" or getattr(e, "stuck_in_zone", False):    # (the player takes over)
                     raise
                 break
             log(_("{job} didn't finish: {why}", job=what(job), why=e), True)
         except (AgentError, OSError) as e:
             done.append((job, False))
             log(_("{job} didn't finish: {why}", job=what(job), why=e), True)
-            if stage == "before":
-                raise
-            break                    # the game is gone: nothing else can be done in it
+            if isinstance(e, AgentError) or stage == "before":
+                raise                # the game is gone: nothing else can be done in it
+            break
         except Exception as e:       # a bug in one job must not keep the others from running
             carry_on(e, "the %s-farming job %s" % (stage, job))
             done.append((job, False))
             log(_("{job} didn't finish: {why}", job=what(job), why=repr(e)), True)
         if not done[-1][1] and rows[index]["deterministic"]:
             raise TriggerFailed(_("{stage}: sequence stopped because {job} failed", stage=head, job=what(job)))
+        progress(job)
         if done[-1][1] and index + 1 < len(rows) and rows[index]["delay"]:
             delay = rows[index]["delay"]
             log(_("Waiting {seconds} seconds after {job}", seconds=delay, job=what(job)))

@@ -11,6 +11,7 @@ The bot stays at the marketplace after each job, so the next search starts at on
 from __future__ import annotations
 
 import bisect
+import copy
 import csv
 import os
 import time
@@ -19,12 +20,14 @@ from typing import TYPE_CHECKING, Any
 
 import wx
 
-from .. import gamelang, jsonio as json, speech
+from .. import gamelang, jsonio as json, keepkeys, speech
 from ..engine import market
 from ..engine.market import ALL, CATEGORIES, ListRow, Lot, Order, Search
 from ..i18n import _
 from ..link import AgentLink, server_name
-from .common import CONTROL_GAP, MARGIN, SECTION_GAP, W, ask, error, first_selected, info, labeled, modal, page, save_file, select_row, tabs
+from .common import (CONTROL_GAP, MARGIN, SECTION_GAP, W, ask, error, first_selected, info, labeled, modal, page,
+                     save_file, select_row, tabs, when_destroyed)
+from .listgestures import Act, ListGestures
 
 if TYPE_CHECKING:
     from .mainparts.base import FrameParts
@@ -83,12 +86,13 @@ def load_saved() -> dict[str, Any]:
     data = market.read_file(market.SAVED_FILE)
     items: list[Any] = data.get("items") or []
     sellers: list[Any] = data.get("sellers") or []
-    return {"items": [i for i in items if json.is_object(i) and i.get("name")],
-            "sellers": [s for s in sellers if json.is_object(s) and isinstance(s.get("id"), int)]}
+    return {"items": [i for i in items if market.usable_item(i)],
+            "sellers": [s for s in sellers if market.usable_seller(s)]}
 
 
 def remember_items(saved: dict[str, Any], names: Sequence[str], max_price: int = 0) -> None:
-    """Newest first, each name once (case set aside), at most SAVED_MOST."""
+    """Newest first, each name once (case set aside), at most SAVED_MOST. An entry remembered again keeps
+    the keys it has that this version doesn't know."""
     items: list[dict[str, Any]] = saved["items"]
     for name in names:
         old = next((i for i in items if str(i["name"]).casefold() == name.casefold()), None)
@@ -98,6 +102,7 @@ def remember_items(saved: dict[str, Any], names: Sequence[str], max_price: int =
         keep = max_price or (int(old.get("max") or 0) if old else 0)
         if keep:
             entry["max"] = keep
+        entry.update(keepkeys.unknown(old, ("name", "max")))
         items.insert(0, entry)
     del items[SAVED_MOST:]
 
@@ -146,13 +151,13 @@ class MarketFrame(wx.Frame):
 
         self.kind.Bind(wx.EVT_CHOICE, lambda e: self.sync_kind())
         self.category.Bind(wx.EVT_CHOICE, lambda e: self.show_items())
-        self.items.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self.search_item())
         self.custom.Bind(wx.EVT_TEXT_ENTER, lambda e: self.start_search())
         self.refresh.Bind(wx.EVT_BUTTON, lambda e: self.start_scan())
         self.search_btn.Bind(wx.EVT_BUTTON, lambda e: self.start_search())
         self.remember_btn.Bind(wx.EVT_BUTTON, lambda e: self.remember())
         self.list_btn.Bind(wx.EVT_BUTTON, lambda e: self.start_list_search())
-        self.stop_btn.Bind(wx.EVT_BUTTON, lambda e: self.host.stop(self.pid))
+        self.stop_btn.Bind(wx.EVT_BUTTON, lambda e: self.stop_job())
+        self.forget_btn.Bind(wx.EVT_BUTTON, lambda e: self.forget())
         self.results.Bind(wx.EVT_LIST_ITEM_CHECKED, self.on_check)
         self.results.Bind(wx.EVT_LIST_ITEM_UNCHECKED, self.on_check)
         self.results.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self.show_qty())
@@ -162,9 +167,22 @@ class MarketFrame(wx.Frame):
         self.csv_btn.Bind(wx.EVT_BUTTON, lambda e: self.save_csv())
         close.Bind(wx.EVT_BUTTON, lambda e: self.Close())
         self.Bind(wx.EVT_CHAR_HOOK, self.on_key)
+        # the keys and the menu every list has: Enter (or a double click) searches for the item (and takes the
+        # focus to the results, which the menu must not give back), Delete takes it off My list after asking
+        self.gestures = ListGestures(self.items, [
+            Act("", _("&Search"), lambda: self.search_item(), enter=True, shown="Enter", moves_focus=True),
+            Act("", _("Remem&ber this item"), lambda: self.remember()),
+            Act("", _("Search my &whole list"), lambda: self.start_list_search(), needs_row=False, moves_focus=True),
+            Act("remove", _("&Delete from my list"), lambda: self.forget_asked(),
+                can=lambda: self.my_item() is not None),
+        ], size=lambda: len(self.shown_rows))
         self.timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, lambda e: self.poll(), self.timer)
         self.Bind(wx.EVT_CLOSE, self.on_close)
+        # Destroy() and a parent taking the window down send no close event, and the timer is not a part of the window:
+        # it lives as long as this Python object, which outlasts the window (the list's keys point back at it), and a
+        # tick delivered to a window already freed corrupts memory and ends the program
+        when_destroyed(self, self.timer.Stop)
 
         self.load_list()
         self.fill_sellers()
@@ -205,9 +223,11 @@ class MarketFrame(wx.Frame):
         self.search_btn = wx.Button(panel, label=_("&Search"))
         self.remember_btn = wx.Button(panel, label=_("Remem&ber this item"))
         self.list_btn = wx.Button(panel, label=_("Search my &whole list"))
+        self.forget_btn = wx.Button(panel, label=_("&Delete from my list"))
         row.Add(self.search_btn, 0, wx.RIGHT, 8)
         row.Add(self.remember_btn, 0, wx.RIGHT, 8)
-        row.Add(self.list_btn, 0)
+        row.Add(self.list_btn, 0, wx.RIGHT, 8)
+        row.Add(self.forget_btn, 0)
         box.Add(row, 0, wx.TOP, 10)
         self.list_age = labeled(panel, box, _("Market list:"), lambda w: wx.TextCtrl(w, style=wx.TE_READONLY))
         row = wx.BoxSizer(wx.HORIZONTAL)
@@ -243,6 +263,8 @@ class MarketFrame(wx.Frame):
         for b in (self.buy_btn, self.check_btn, self.stop_btn, self.csv_btn):
             row.Add(b, 0, wx.RIGHT, 8)
         box.Add(row, 0, wx.TOP, 10)
+        self.detail = labeled(panel, box, _("&Detail of the last buy or check, lot by lot:"),
+                              lambda w: wx.TextCtrl(w, style=wx.TE_READONLY | wx.TE_MULTILINE, size=wx.Size(-1, 70)))
 
     def kind_now(self) -> str:
         return KINDS[max(0, self.kind.GetSelection())]
@@ -254,6 +276,7 @@ class MarketFrame(wx.Frame):
                            ("price", self.price_part), ("pages", self.pages_part)):
             self.search_box.Show(part, name in uses, recursive=True)
         self.remember_btn.Show("custom" in uses)
+        self.forget_btn.Show("items" in uses)
         self.search_box.Layout()
         self.search_panel.Layout()
         self.search_panel.FitInside()
@@ -266,7 +289,27 @@ class MarketFrame(wx.Frame):
         except Exception:          # no game reading: the list without a server name
             return ""
 
+    def saved_now(self) -> dict[str, Any] | None:
+        """My list and my sellers as the file holds them now; None when it is missing, empty or can't be read
+        (what this window holds is then the only copy)."""
+        try:
+            return load_saved() if market.read_file(market.SAVED_FILE) else None
+        except (OSError, ValueError):
+            return None
+
+    def update_saved(self, change: Callable[[dict[str, Any]], None]) -> None:
+        """My list and my sellers are one file for every market window: `change` is made on what the file
+        holds now (not on what this window read when it opened, which another window may have changed
+        since) and written at once. A file that is missing or unreadable falls back on what this window
+        holds, so it is written whole again (save_saved keeps what the file holds that this version can't
+        use: other keys, entries it can't read, an entry's keys it doesn't know)."""
+        fresh = self.saved_now() or copy.deepcopy(self.saved)
+        change(fresh)
+        market.save_saved(fresh)
+        self.saved = fresh
+
     def load_list(self) -> None:
+        self.saved = self.saved_now() or self.saved         # another window may have changed it
         self.rows, self.head = market.load_list(self.server)
         made = str(self.head.get("made") or "?")
         if self.head.get("shipped"):
@@ -370,14 +413,14 @@ class MarketFrame(wx.Frame):
                 error(self, _("Pick an item in the list or type a name."))
                 return
             s.cat = picked.cat if picked is not None and picked.cat != ALL else (cat if cat >= ALL else None)
-            remember_items(self.saved, s.names, s.max_price)
+            self.update_saved(lambda saved, s=s: remember_items(saved, s.names, s.max_price))
         elif kind == "seller":
             s.sellers = market.ids_of(self.seller_ids.GetValue())
             if not s.sellers:
                 error(self, _("Type one or more seller IDs."))
                 return
             s.cat = cat if cat >= 0 else None
-            remember_sellers(self.saved, s.sellers)
+            self.update_saved(lambda saved, s=s: remember_sellers(saved, s.sellers))
             self.fill_sellers()
         else:
             if cat < 0:
@@ -388,6 +431,7 @@ class MarketFrame(wx.Frame):
 
     def start_list_search(self) -> None:
         """Search my whole list: every remembered item at once, each with its own most a unit."""
+        self.saved = self.saved_now() or self.saved         # My list as the file holds it now
         limits = market.list_limits(self.saved["items"])
         if not limits:
             error(self, _("My list is empty. Search for an item, or Remember this item, to add one."))
@@ -397,7 +441,6 @@ class MarketFrame(wx.Frame):
     def _launch(self, s: Search) -> None:
         if self.busy():
             return
-        market.write_file(market.SAVED_FILE, self.saved)
         market.write_file(market.job_file(market.REQUEST_FILE, self.pid), s.to_json())
         if not self.run("market search", _("Market search")):
             return                      # refused: the last results stay as they were
@@ -405,9 +448,54 @@ class MarketFrame(wx.Frame):
         self.by_seller = s.kind == "seller"
         self.searched = s
         self.results.DeleteAllItems()
+        self.detail.ChangeValue("")
         self.progress.SetValue(_("searching: {what}", what=s.describe()))
         self.nb.SetSelection(1)
         self.results.SetFocus()
+
+    def my_item(self) -> dict[str, Any] | None:
+        """The selected item's line on My list, or None when it isn't on it."""
+        r = self.selected_row()
+        return next((i for i in self.saved["items"] if r is not None
+                     and str(i["name"]).casefold() in (r.name.casefold(), r.label.casefold())), None)
+
+    def forget_asked(self) -> bool:
+        """Delete from my list as its key and its menu entry do it: asks first (the list is written at once,
+        and a key is easy to press by mistake); False when the answer was No."""
+        item = self.my_item()
+        if item is not None and not ask(self, _("Delete {name} from my list?", name=item["name"])):
+            return False
+        self.forget()
+        return True
+
+    def forget(self) -> None:
+        """Take the selected item off My list (with the most a unit it was remembered with)."""
+        item = self.my_item()
+        if item is None:
+            error(self, _("The selected item isn't in My list."))
+            return
+        gone = str(item["name"]).casefold()
+
+        def take_off(saved: dict[str, Any]) -> None:
+            saved["items"] = [i for i in saved["items"] if str(i["name"]).casefold() != gone]
+        self.update_saved(take_off)
+        at = first_selected(self.items)
+        self.load_list()
+        if self.shown_rows:
+            select_row(self.items, max(0, min(at, len(self.shown_rows) - 1)))
+        self.items.SetFocus()
+        speech.answer(_("removed from my list: {name}", name=item["name"]))
+
+    def stop_job(self) -> None:
+        """Stop the job this window started. A farm or any other run on this game is not its to stop."""
+        run = self.host.runs.get(self.pid)
+        if run is None:
+            return
+        if self.job and getattr(run, "kind", "") == "errand":
+            self.host.stop(self.pid)
+        else:
+            info(self, _("The bot is busy with something other than a market job on this game. "
+                         "Stop it from the main window."))
 
     def remember(self) -> None:
         names = market.names_of(self.custom.GetValue())
@@ -416,10 +504,10 @@ class MarketFrame(wx.Frame):
             names = [r.label]
         if not names:
             return
-        remember_items(self.saved, names, self.max_price.GetValue())
-        market.write_file(market.SAVED_FILE, self.saved)
+        most = self.max_price.GetValue()
+        self.update_saved(lambda saved: remember_items(saved, names, most))
         self.load_list()
-        speech.speak(_("remembered: {names}", names=", ".join(names)))
+        speech.answer(_("remembered: {names}", names=", ".join(names)))
 
     def fill_sellers(self) -> None:
         text = self.seller_ids.GetValue()
@@ -523,6 +611,7 @@ class MarketFrame(wx.Frame):
                 return
         market.write_file(market.job_file(market.BUY_FILE, self.pid), {"orders": [o.to_json() for o in orders], "cap": cap})
         if self.run("market buy" + (" check" if check else ""), _("Market check") if check else _("Market buying")):
+            self.detail.ChangeValue("")
             self.progress.SetValue(_("checking the ticked lots...") if check else _("buying the ticked lots..."))
 
     def save_csv(self) -> None:
@@ -584,6 +673,8 @@ class MarketFrame(wx.Frame):
             self.list_age.SetValue(summary)
         else:
             self.progress.SetValue(summary)
+        if job == "buy":
+            self.show_detail(data)
         if job == "search":
             raw: list[Any] = data.get("lots") or []
             found = [lot for lot in (Lot.from_json(r) if json.is_object(r) else None for r in raw) if lot is not None]
@@ -607,6 +698,17 @@ class MarketFrame(wx.Frame):
                 speech.speak(summary)        # the end of a job started from this window, said once
                 if job == "search" and self.lots and first_selected(self.results) < 0:
                     select_row(self.results, 0)
+
+    def show_detail(self, data: dict[str, Any]) -> None:
+        """What each lot of a buy or a check came to, one line a lot (the job's own words)."""
+        results: list[Any] = data.get("results") or []
+        lines = ["%s: %s" % (r.get("name", "?"), r.get("words", "")) for r in results if json.is_object(r)]
+        if not lines:
+            old: list[Any] = data.get("lines") or []
+            lines = [str(x) for x in old]
+        text = "\n".join(lines)
+        if text != self.detail.GetValue():
+            self.detail.ChangeValue(text)
 
     def on_key(self, evt: wx.KeyEvent) -> None:
         if evt.GetKeyCode() == wx.WXK_ESCAPE:

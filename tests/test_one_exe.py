@@ -78,6 +78,7 @@ def test_installing_puts_the_agent_back(one_exe: tuple[Path, Path], tmp_path: Pa
     app, _ = one_exe
     game = tmp_path / "game"
     game.mkdir()
+    (game / "mw.exe").write_bytes(b"")
     (game / gameinstall.VMOPTIONS).write_text("-Xmx1g\n", encoding="utf-8")
     monkeypatch.setattr(paths, "AGENT_RUN", str(app / "agent" / "run"))
     gameinstall.install(str(game))

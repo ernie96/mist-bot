@@ -74,6 +74,7 @@ def test_control_by_other_programs_is_wired_and_off_by_default() -> None:
     from unclefarmer.gui import remote
     from unclefarmer.gui.mainparts import editing
     assert settings.APP_DEFAULTS["mcp_control"] is False and settings.APP_DEFAULTS["mcp_raw_agent"] is False
+    assert settings.APP_DEFAULTS["mcp_web"] is False
     assert "remote.start()" in inspect.getsource(editing.EditingMixin.first_run)
     assert '"--mcp" in sys.argv' in source("unclefarmer/__main__.py")
     main = source("unclefarmer/gui/main.py")

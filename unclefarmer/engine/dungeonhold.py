@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from .. import atlas
 from ..i18n import _
-from . import xpcard
+from . import hazards, xpcard
 from .botparts.base import Stopped
 
 if TYPE_CHECKING:
@@ -82,7 +82,10 @@ def hold(bot: Bot, mid: int, dst: int | None) -> None:
     what = kept(mid)
     if what == WEDDING:
         _stay(bot, _("in {map}: not leaving it - the wedding's gift would be lost. Take the gift from its NPC, "
-                     "then start again", map=atlas.label(mid)))
+                     "then start again", map=atlas.label(mid)), final=getattr(bot, "check_only", False))
+    if getattr(bot, "check_only", False):
+        _stay(bot, _("in {map}: a Check only doesn't leave it, nor farm it - check again once you're out",
+                     map=atlas.label(mid)), final=True)
     if dst is None:
         bot.log(_("in {map}: not leaving the dungeon by ourselves (the day's visit would be lost) - farming it "
                   "until the game moves us out, then ending the run", map=atlas.label(mid)), speak=True)
@@ -125,22 +128,25 @@ def _out(bot: Bot, mid: int) -> None:
     xpcard.left_dungeon(bot, _("out of {map}", map=atlas.label(mid)))
 
 
-def _stay(bot: Bot, why: str) -> NoReturn:
+def _stay(bot: Bot, why: str, final: bool = False) -> NoReturn:
     """The run ends here, inside, waiting for the player: no end place, nothing after it."""
     bot.held_inside = True
     stop = Stopped(why)
     stop.stay = True
+    stop.final = final          # final: a list of jobs (the daily chores) stops too
     raise stop
 
 
 def _farm_inside(bot: Bot, mid: int, over: Callable[[], bool]) -> None:
     """The dungeon farmed as a dungeon, not as a trip (a trip walks on a Swift beast and stops for
-    what attacks it), and the farm's own state put back as the trip had it."""
+    what attacks it), and the farm's own state put back as the trip had it - its danger zones' and
+    poisoned map's too (hazards.aside): the farm the trip is for keeps its protection."""
     held = {name: getattr(bot, name, None) for name in FARM_STATE if hasattr(bot, name)}
     bot.traveling = False
     bot.timing = None       # its own hourly timing: the trip's farm reported once, not twice
     try:
-        bot.farm(mid, until=over, instance=True)
+        with hazards.aside(bot):
+            bot.farm(mid, until=over, instance=True)
     finally:
         for name, value in held.items():
             setattr(bot, name, value)

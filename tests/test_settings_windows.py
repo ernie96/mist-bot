@@ -1,3 +1,4 @@
+# pyright: reportUnknownLambdaType=false, reportUnknownArgumentType=false
 """The Character settings and Settings windows, built for real (skipped where wx can't make a window):
 the Triggers tab saves its ten ticks independently and Travel and pets no longer holds any, the
 Updater tab holds every update setting, and every tab scrolls instead of being cut off."""
@@ -5,6 +6,7 @@ Updater tab holds every update setting, and every tab scrolls instead of being c
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -82,8 +84,36 @@ def test_travel_and_pets_keeps_only_travel_and_pets(frame: Any) -> None:
     try:
         travel = labels(tab(d, "Travel and pets"))
         assert not any("farming" in t.lower() or "Tools," in t for t in travel)
-        assert "End the run with the hearthstone" in travel
+        assert any(t.startswith("To end on a map without monsters, go home with the hearthstone first") for t in travel)
         assert all(editor.list.GetCount() == len(triggers.JOBS) for editor in d.trigger_editors.values())
+    finally:
+        d.Destroy()
+
+
+def test_the_stones_box_says_where_it_applies_and_saves_its_own_tick(frame: Any) -> None:
+    """"Use teleport stones and the hearthstone from the bag in routes and when stuck" (Advanced, Travel): its
+    text is the one the bot quotes when it keeps the hearthstone back; it is unticked unless ticked, and OK
+    writes the tick under the same key as ever."""
+    from conftest import returning
+    from unclefarmer import travel
+    from unclefarmer.gui.profile import AdvancedDialog
+    p = settings.load_profile("Hero")
+    d = AdvancedDialog(frame, "Hero", p)
+    d.EndModal = returning(None)                                       # type: ignore[method-assign]
+    try:
+        boxes = [c for c in checkboxes(tab(d, "Travel")) if "teleport stones" in c.GetLabel()]
+        assert len(boxes) == 1
+        box = boxes[0]
+        assert box.GetLabel().replace("&", "") == ("Use teleport stones and the hearthstone from the bag in routes "
+                                                   "and when stuck")
+        assert box.GetLabel().replace("&", "") == travel.STONES_BOX.replace("&", "")
+        assert box.GetValue() is False                                 # (the default, and a profile older than the box)
+        box.SetValue(True)
+        d.on_ok(wx.CommandEvent())
+        assert p["use_travel_items"] is True
+        box.SetValue(False)
+        d.on_ok(wx.CommandEvent())
+        assert p["use_travel_items"] is False
     finally:
         d.Destroy()
 
@@ -119,6 +149,47 @@ def test_control_tab_is_off_by_default_and_saves_both_switches(frame: Any) -> No
         d.mcp.SetValue(True)
         d.apply()
         assert s["mcp_control"] is True and s["mcp_raw_agent"] is False
+    finally:
+        d.Destroy()
+
+
+def test_agents_on_the_internet_are_off_and_need_a_usable_address(frame: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer import webauth, webserver
+    from unclefarmer.gui import setup
+    told: list[str] = []
+    copied: list[str] = []
+
+    def tell(_parent: Any, text: str, *_more: Any) -> None:
+        told.append(text)
+
+    def copy(text: str) -> bool:
+        copied.append(text)
+        return True
+    monkeypatch.setattr(setup, "error", tell)
+    monkeypatch.setattr(setup, "info", tell)
+    monkeypatch.setattr(setup, "ask", lambda *_a: True)
+    monkeypatch.setattr(setup, "copy_text", copy)
+    monkeypatch.setattr(webserver, "tailscale_address", lambda: "https://pc.example.ts.net")
+    s = dict(settings.load_app())
+    monkeypatch.setattr(frame, "remote", SimpleNamespace(web_status=lambda: "Off."), raising=False)
+    d = setup.SetupDialog(frame, s)
+    try:
+        assert d.web.GetValue() is False and d.web_state.GetValue() == "Off." and d.valid()
+        d.web.SetValue(True)
+        assert not d.valid() and "web address" in told[-1]
+        d.on_find_address(wx.CommandEvent())
+        assert d.valid() and "pc.example.ts.net" in told[-1]
+        d.on_copy_web_setup(wx.CommandEvent())
+        d.on_copy_command(wx.CommandEvent())
+        d.on_copy_key(wx.CommandEvent())
+        key = webauth.shared().key
+        assert "https://pc.example.ts.net/mcp" in copied[0] and key not in copied[0]
+        assert copied[1] == "tailscale funnel --bg 8765" and copied[2] == key
+        d.on_disconnect(wx.CommandEvent())
+        assert webauth.shared().key != key
+        d.apply()
+        assert (s["mcp_web"], s["mcp_web_url"], s["mcp_web_port"]) == (True, "https://pc.example.ts.net", 8765)
+        assert s["mcp_control"] is False
     finally:
         d.Destroy()
 
@@ -211,3 +282,52 @@ def test_potions_tab_places_combat_only_vitals_in_its_own_group(frame: Any) -> N
     finally:
         d.Destroy()
     assert settings.load_profile("Hero")["health_only_in_combat"] is True
+
+
+def _agent_dialog(frame: Any, monkeypatch: pytest.MonkeyPatch, busy: bool,
+                  games: list[int]) -> tuple[Any, dict[str, list[Any]]]:
+    """A Settings window whose Install and Remove run on a stand-in game folder."""
+    from unclefarmer import gameinstall
+    from unclefarmer.gui import setup
+    from unclefarmer.gui.setup import SetupDialog
+    seen: dict[str, list[Any]] = {"installed": [], "removed": [], "closed": [], "told": [], "asked": []}
+    monkeypatch.setattr(gameinstall, "install", lambda folder: seen["installed"].append(folder))
+    monkeypatch.setattr(gameinstall, "uninstall", lambda folder: seen["removed"].append(folder))
+    monkeypatch.setattr(setup.agentfix, "running_pids", lambda *a, **k: games)
+    monkeypatch.setattr(setup.agentfix, "close_then", lambda pids, then: seen["closed"].append(pids))
+    monkeypatch.setattr(setup, "info", lambda parent, text, *a: seen["told"].append(text))
+    monkeypatch.setattr(setup, "error", lambda parent, text, *a: seen["told"].append(text))
+    monkeypatch.setattr(setup, "ask", lambda *a, **k: seen["asked"].append("remove") or True)
+    monkeypatch.setattr(setup, "ask_ok", lambda *a, **k: seen["asked"].append("close") or True)
+    d = SetupDialog(frame, dict(settings.load_app()), lambda: busy)
+    monkeypatch.setattr(d, "refresh", lambda: None)
+    return d, seen
+
+
+def test_remove_is_allowed_while_a_bot_is_going(frame: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    d, seen = _agent_dialog(frame, monkeypatch, True, [])
+    try:
+        d.on_remove(wx.CommandEvent())
+        assert len(seen["removed"]) == 1 and seen["asked"] == ["remove"]
+    finally:
+        d.Destroy()
+
+
+def test_install_while_a_bot_is_going_writes_the_line_but_closes_no_game(frame: Any,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    d, seen = _agent_dialog(frame, monkeypatch, True, [4242])
+    try:
+        d.on_install(wx.CommandEvent())
+        assert len(seen["installed"]) == 1 and seen["closed"] == [] and seen["asked"] == []
+        assert len(seen["told"]) == 1 and "no game is closed" in seen["told"][0]
+    finally:
+        d.Destroy()
+
+
+def test_install_with_no_bot_still_offers_to_close_the_games(frame: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    d, seen = _agent_dialog(frame, monkeypatch, False, [4242])
+    try:
+        d.on_install(wx.CommandEvent())
+        assert seen["asked"] == ["close"] and seen["closed"] == [[4242]]
+    finally:
+        d.Destroy()

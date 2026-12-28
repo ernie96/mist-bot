@@ -41,26 +41,6 @@ wheels = [
 ]
 
 [[package]]
-name = "cachebox"
-version = "6.2.10"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/db/5a/e7d2240e2cf544662ed1f325ced179a6c45c6abc4ef26004a0ba2b640f76/cachebox-6.2.10.tar.gz", hash = "sha256:13310b136aaa75558855642a5d20d9d430566d9c4dbb5e733e9b68259a5b81b6", size = 284526, upload-time = "2026-10-29T16:14:51.042Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/db/ad/085cd3768b63d2d70090db3fc5cd44ca96f63d6208dd05ccda5ddd207a9f/cachebox-6.2.10-cp314-cp314-win32.whl", hash = "sha256:73ec95c2a7c9863a807c46e781a799fe4bf9f89d9afe0de14f21231b76694c04", size = 387150, upload-time = "2026-10-29T16:13:12.293Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/2a/99b81cf66ab34f42556b35ffed65f580258efa96caf00cb50e6f8bb413e1/cachebox-6.2.10-cp314-cp314-win_amd64.whl", hash = "sha256:30bb8d94abf57fbe676bc777b5377bdd193fbb3be7adff2a1c79df5e8546f864", size = 391028, upload-time = "2026-10-29T16:13:13.636Z" },
-    { url = "https://files.pythonhosted.org/packages/86/a0/88da586555d6e4dec8421b90879bd2f970a37e3b6630b34dd6763bbd809e/cachebox-6.2.10-cp314-cp314-win_arm64.whl", hash = "sha256:ae506d89f3e57249ab9ea845dfd6e8b89867a7adfbc9b3a01bb382a255da8c40", size = 367462, upload-time = "2026-10-29T16:13:14.89Z" },
-    { url = "https://files.pythonhosted.org/packages/01/3b/bf799164d2f5684504f81c2e26b565e6ad19053f9e7579e81741c87cbb63/cachebox-6.2.10-cp314-cp314t-win32.whl", hash = "sha256:da5c97450c2f8e3c8f953e68d3692a3472d3028b7d6840924fe14cb546259580", size = 374676, upload-time = "2026-10-29T16:13:37.84Z" },
-    { url = "https://files.pythonhosted.org/packages/c2/e6/a7d0fc4ef1f61768215418189a0a77999a51296a744c1b95c28048c7dc0a/cachebox-6.2.10-cp314-cp314t-win_amd64.whl", hash = "sha256:63af885183929d3000ef1322e23dba29bdc6f9cfa63cfedd27802d8510098e89", size = 381292, upload-time = "2026-10-29T16:13:39.05Z" },
-    { url = "https://files.pythonhosted.org/packages/66/74/ee79f1abf6fb853cbd795e0e9b4615ec1c56f17b72998392375ad25cc452/cachebox-6.2.10-cp314-cp314t-win_arm64.whl", hash = "sha256:776e3ce14c35e2fa28131d7708c5223c940b255ace149464e48b1deed75f07d6", size = 357333, upload-time = "2026-10-29T16:13:40.438Z" },
-    { url = "https://files.pythonhosted.org/packages/7d/31/d9faf035f2eb4e07e5f09ccc0fb6a16d0277361571f235d86ad85b6bf5d5/cachebox-6.2.10-cp315-cp315-win32.whl", hash = "sha256:9a7ce7c3550b82b3f53632847b2f63071686608774ea1ffc23f0e188870591e4", size = 387192, upload-time = "2026-10-29T16:14:01.173Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/de/87469b63e228ebac501c39c006d043c42fae1a12b329ad0334fcaf879a22/cachebox-6.2.10-cp315-cp315-win_amd64.whl", hash = "sha256:efad50a7de3d3d5190b3d2d9ef74c02ff2a7ce74873c4caf2becfd54e1dfc023", size = 391153, upload-time = "2026-10-29T16:14:02.433Z" },
-    { url = "https://files.pythonhosted.org/packages/66/7e/aabf66e132bd44409531782c0ff73330845dd50ad8f3c0d6350b4f82e28f/cachebox-6.2.10-cp315-cp315-win_arm64.whl", hash = "sha256:00a39b57e4f0b73d3d5db5ce39740d9964e9266db47a017add3f1ba144514257", size = 367575, upload-time = "2026-10-29T16:14:03.657Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/56/0aaba052bfb298f800767d097903f70b3d998e62b2cc6e7578e4e4111fd8/cachebox-6.2.10-cp315-cp315t-win32.whl", hash = "sha256:79abd478e68740bd28c4c18646ccaad06cd6c9d29c59517c6c05d2fd2479072f", size = 374794, upload-time = "2026-10-29T16:14:25.937Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/c7/3f135d78bb5a26d02df0463a15808f65482a57150650b67d2f0c5db181a9/cachebox-6.2.10-cp315-cp315t-win_amd64.whl", hash = "sha256:1ce3cb9f6a78fe3662a10cf902e856a28b581094db972bb2edc61a689429fc86", size = 381413, upload-time = "2026-10-29T16:14:27.216Z" },
-    { url = "https://files.pythonhosted.org/packages/09/29/cce13252d8eb6ee3031c93bfbb45356393307ca219a97038350879cdc393/cachebox-6.2.10-cp315-cp315t-win_arm64.whl", hash = "sha256:db0786cdcc9482a5da273c808d97b72fbf7f23967f17276d1fc7b1fe929ea550", size = 357419, upload-time = "2026-10-29T16:14:28.504Z" },
-]
-
-[[package]]
 name = "cachecontrol"
 version = "0.14.4"
 source = { registry = "https://pypi.org/simple" }
@@ -719,7 +699,7 @@ wheels = [
 
 [[package]]
 name = "unclefarmer"
-version = "1.0.19"
+version = "1.0.20"
 source = { virtual = "." }
 default-groups = ["build", "dev"]
 dependencies = [
@@ -735,16 +715,17 @@ build = [
     { name = "nuitka" },
 ]
 dev = [
-    { name = "cachebox" },
     { name = "check-manifest" },
     { name = "pip-audit" },
-    { name = "py-spy" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-randomly" },
     { name = "pytest-xdist" },
     { name = "ruff" },
+]
+profiling = [
+    { name = "py-spy" },
     { name = "yappi" },
 ]
 
@@ -760,16 +741,17 @@ requires-dist = [
 [package.metadata.requires-dev]
 build = [{ name = "nuitka" }]
 dev = [
-    { name = "cachebox" },
     { name = "check-manifest", specifier = ">=0.50" },
     { name = "pip-audit", specifier = ">=2.10" },
-    { name = "py-spy" },
     { name = "pyright", specifier = ">=1.1.400" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
     { name = "pytest-randomly", specifier = ">=3.15" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.17" },
+]
+profiling = [
+    { name = "py-spy" },
     { name = "yappi" },
 ]
 

@@ -182,9 +182,9 @@ class ToolboxScenario(GameBot, H):
         self.answered = True
         return entry
 
-    def close_dialogs(self) -> None:
+    def close_dialogs(self) -> bool:
         self.record("close_dialogs")
-        DialogsMixin.close_dialogs(as_bot(self))
+        return DialogsMixin.close_dialogs(as_bot(self))
 
     def clear_popups(self, force: bool = False) -> bool:
         self.record("clear_popups")
@@ -278,6 +278,15 @@ def test_unrelated_popup_is_not_protected_by_pending_repair(monkeypatch: pytest.
     monkeypatch.setattr(b, "dialog", lambda: {"open": 0, "top": None} if b.cancelled else notice)
     assert b.clear_popups(force=True)
     assert "esc" in b.keys and b.gear.pending is not None
+
+
+def test_a_question_closed_under_another_window_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = ToolboxScenario(3.3, True, True, 1)
+    b.look_after()
+    two = {"open": 2, "top": {"rows": [[{"text": "An unrelated game notice"}]]}}
+    monkeypatch.setattr(b, "dialog", lambda: {"open": 0, "top": None} if b.cancelled else two)
+    assert b.clear_popups(force=True)            # (the question may have been under the notice)
+    assert b.gear.pending is None and b.gear.failed_at == 0 and not b.chosen
 
 
 def test_pending_repair_ownership_expires(monkeypatch: pytest.MonkeyPatch) -> None:

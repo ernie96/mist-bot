@@ -53,7 +53,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, TYPE_CHECKING, cast
 
 from .. import applog, atlas, chat, jsonio, paths
-from . import fieldnotes
+from . import fieldnotes, poisonmap
 from ..i18n import _
 from ..link import AgentError
 from .botparts.base import LosingFight, Respawned, snap_map
@@ -115,8 +115,7 @@ def names() -> dict[str, int]:
     if _names is None:
         got: dict[str, int] = {}
         try:
-            with open(FILE, encoding="utf-8") as f:
-                table: object = json.load(f).get("bosses", {})
+            table: object = jsonio.read(FILE).get("bosses", {})        # (a byte order mark is no fault)
         except (OSError, ValueError, AttributeError):
             table = None
         if jsonio.is_object(table):
@@ -165,8 +164,7 @@ def _death_table() -> tuple[dict[str, re.Pattern[str]], list[str]]:
         got: dict[str, re.Pattern[str]] = {}
         faults: list[str] = []
         try:
-            with open(FILE, encoding="utf-8") as f:
-                table: object = json.load(f).get("deaths")
+            table: object = jsonio.read(FILE).get("deaths")
         except (OSError, ValueError, AttributeError):
             table = None
         if jsonio.is_object(table):
@@ -527,11 +525,12 @@ def may_farm(bot: Bot, dest: int, home: int) -> bool:
 
 
 def way_out(map_id: int, me: dict[str, Any], boss: dict[str, Any], keep: float,
-            prefer: Callable[[int], bool] | None = None) -> dict[str, Any] | None:
+            prefer: Callable[[int], bool] | None = None, *,
+            allowed: Callable[[int], bool] | None = None) -> dict[str, Any] | None:
     """The nearest door we can walk to that is at least keep steps from the boss and leads to an
-    ordinary map (a field, a road or a town: never a dungeon or a closed map). prefer(map): a door to
-    such a map is taken instead when it is at most DOOR_DETOUR steps further (a map the wait can
-    farm)."""
+    ordinary map (a field, a road or a town: never a dungeon or a closed map), and that allowed(map)
+    accepts. prefer(map): a door to such a map is taken instead when it is at most DOOR_DETOUR steps
+    further (a map the wait can farm)."""
     m = atlas.model(map_id)
     mx, my = int(me["x"]), int(me["y"])
     ours = m.comp_of(mx, my) if m.ok(mx, my) else None
@@ -539,6 +538,8 @@ def way_out(map_id: int, me: dict[str, Any], boss: dict[str, Any], keep: float,
     for e in m.exits:
         dest, stand = e.get("dest"), e.get("stand")
         if not dest or dest == map_id or not stand or atlas.kind(dest) not in LEAVE_KINDS:
+            continue
+        if allowed is not None and not allowed(int(dest)):
             continue
         if ours is not None and m.comp_of(int(stand[0]), int(stand[1])) != ours:
             continue
@@ -577,7 +578,8 @@ def leave_for_a_while(bot: Bot, map_id: int, boss: dict[str, Any], keep: float,
         return False
     farm = bool(bot.p.get("boss_away_farm", True))
     me = bot.snap()["self"]
-    door = way_out(map_id, me, boss, keep, prefer=(lambda d: may_farm(bot, d, map_id)) if farm else None)
+    door = way_out(map_id, me, boss, keep, prefer=(lambda d: may_farm(bot, d, map_id)) if farm else None,
+                   allowed=lambda d: poisonmap.boss_door(bot, map_id, d))
     if door is None:
         return False
     now = bot.clock.time()
@@ -596,6 +598,7 @@ def leave_for_a_while(bot: Bot, map_id: int, boss: dict[str, Any], keep: float,
             bot.travel(dest)
     if bot.map_id() == map_id:
         return False
+    poisonmap.away_round(bot)       # (off a poisoned map farmed: the beast comes off for the wait)
     bot.__dict__["boss_wait"] = wait
     bot.__dict__["boss_flees"] = []
     dead = death_news(bot, str(boss.get("name") or ""))

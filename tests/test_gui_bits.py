@@ -155,6 +155,45 @@ def test_profile_import_confirmation_distinguishes_create_from_replace() -> None
     assert "doesn't create or log in to a Mist World character" in create
 
 
+def test_the_import_question_says_the_choices_a_file_leaves_out_go_back_to_defaults() -> None:
+    note = "all the others go back to their default values"
+    for exists in (True, False):
+        assert note in editing.import_confirmation("Atomix", "Bob", exists, left_out=True)
+        assert note not in editing.import_confirmation("Atomix", "Bob", exists)
+        assert editing.import_confirmation("Atomix", "Bob", exists, True).endswith("values.")
+
+
+def test_the_import_question_says_what_is_replaced_and_what_is_kept() -> None:
+    from unclefarmer import settings
+    text = editing.import_confirmation("Atomix", "Bob", exists=True)
+    for replaced in ("team", "talents", "medals", "Before farming and After farming lists", "Autopilot"):
+        assert replaced in text
+    kept = text.split("It keeps", 1)[1]
+    assert "schedule" in kept and "account" in kept and "gathering places" in kept
+    # what the question says is kept is what the import really keeps
+    assert {"scan", "hearth_home", "login_email", "gathering_areas", "gathering_refused",
+            "autopilot_schedule"} <= settings.CHARACTER_SPECIFIC_PROFILE_KEYS
+    for replaced_key in ("team_accept", "farm_talents", "farm_medals", "trigger_sequences", "autopilot_plan"):
+        assert replaced_key not in settings.CHARACTER_SPECIFIC_PROFILE_KEYS
+
+
+def test_the_import_question_names_the_source_as_the_windows_do_not_by_its_file_key() -> None:
+    # an export carries the character's profile key (name, server and id joined by a control character)
+    from unclefarmer import settings
+    key = settings._PROFILE_ID_SEPARATOR.join(("Hero", "S1", "5"))
+    shown = settings.profile_display(key)
+    assert shown == "Hero - S1"
+    for exists in (True, False):
+        text = editing.import_confirmation("Bob", key, exists=exists)
+        assert shown in text and "\x1f" not in text and key not in text
+    # a plain name, as older exports and ordinary profile files give, reads as it did
+    assert "exported from Bob?" in editing.import_confirmation("Hero", "Bob", exists=True)
+    # a profile known by its name and id only (no server)
+    by_id = settings._PROFILE_ID_SEPARATOR.join(("Bob", "", "7"))
+    both = editing.import_confirmation(key, by_id, exists=True)
+    assert "\x1f" not in both and settings.profile_display(by_id) in both
+
+
 def test_profile_import_uses_existing_case_insensitive_destination_name() -> None:
     names, suggested = editing.import_destinations("Atomix", ["atomix", "Baker"])
     assert names == ["atomix", "Baker"]

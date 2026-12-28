@@ -7,7 +7,7 @@ from typing import Any
 
 import wx
 
-from ... import gameinstall, settings
+from ... import gameinstall, schedule, settings
 from ...engine import logout, plan as plans, triggers
 from ...engine.runner import Run
 from ...engine.script import check as check_script, login_target
@@ -48,7 +48,7 @@ def starting_games(frame: FrameParts) -> list[int]:
             del opened[pid]
         elif now - at > LOGIN_START_MOST:
             del opened[pid]
-            frame.say(_("The game opened for logging in didn't start in time, so it is closed."))
+            frame.say(_("The game opened for logging in didn't start in time, so it is closed."), event=True)
             agentfix.close_then([pid], lambda _left: None, force=True)
         else:
             out.append(pid)
@@ -88,7 +88,8 @@ def run_text_and_profile(item: Item, profile: str | None) -> tuple[str | None, s
 
 
 def chain_hook(frame: object, name: str, *args: Any) -> Any:
-    """A Run, Character chain method of the window (gui/mainparts/chain.py), or None without one."""
+    """A method of the window that a part may not have (the character chain's, the shutdown's...: a
+    stand-in window has none), called; None without one."""
     fn = getattr(frame, name, None)
     return fn(*args) if callable(fn) else None
 
@@ -144,6 +145,7 @@ class RunsMixin(FrameParts):
             self.plan_list.SetSelection(self.items.index(select) if select in self.items else
                                         max(0, min(self.plan_list.GetSelection(), len(self.items) - 1)))
         self.show_summary()
+        self.restore_lost()          # a plan or script made again enables what its deletion had disabled
 
     def selected_item(self) -> Item | None:
         """The plan chosen to run on the Bot tab."""
@@ -159,6 +161,11 @@ class RunsMixin(FrameParts):
         """The plan command's target: the Plans list there, otherwise the Bot tab's choice."""
         return self.listed_item() if self.nb.GetSelection() == 1 else self.selected_item()
 
+    def start_from_tab(self) -> str | None:
+        """The Start command (F5, the Run menu): on the Plans tab the plan or script highlighted there, from
+        anywhere else the Bot tab's own choice, as the Start button there does."""
+        return self.start(item=self.listed_item() if self.nb.GetSelection() == 1 else None)
+
     def show_summary(self) -> None:
         item = self.listed_item()
         if not item:
@@ -173,18 +180,6 @@ class RunsMixin(FrameParts):
         except (OSError, ValueError) as e:
             text = _("Couldn't open it: {err}", err=e)
         self.summary.ChangeValue(text)
-
-    def on_plan_key(self, evt: wx.KeyEvent) -> None:
-        if wx.Window.FindFocus() is not self.plan_list:
-            evt.Skip()
-            return
-        k = evt.GetKeyCode()
-        if k in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
-            self.edit_selected()
-        elif k == wx.WXK_DELETE:
-            self.delete_selected()
-        else:
-            evt.Skip()
 
     def item_text(self, item: Item) -> str:
         kind, name = item
@@ -392,6 +387,8 @@ class RunsMixin(FrameParts):
         run.resume_row = resume_row
         run.character = settings.profile_name(name) or None   # for the log until the run reads it from the game itself
         run.profile = profile or name
+        # a private-message start names no character: the one in that game now
+        run.expected_profile = (profile or name or None) if remote else None
         chain_hook(self, "chain_adopt", run)   # Run, Character chain: its row's run (before it can end)
         self.runs[pid] = run
         self.last_line[pid] = _("Starting")
@@ -402,27 +399,29 @@ class RunsMixin(FrameParts):
         return _("Starting {what}.", what=item[1])
 
     def run_errand(self, text: str, title: str, walk: bool = False, pid: int | None = None,
-                   expect: str | None = None) -> bool:
+                   expect: str | None = None, into_zones: bool = False) -> bool:
         """A one-off job, run like a script: a tool from the Tools menu, the Market window's own
         game (pid), or the walking assistant (walk). pid is the selected game unless given.
         Nothing starts at the login screen: the job would log in whichever character the Games
         list last named there (or stop at once), so a character must be logged in first.
         expect: the character the tool's window was opened for - the job starts only while that one
         is logged in on the game (a game closed meanwhile, or Switch account, and Clean the bag
-        would have thrown away another character's list, unseen). True when the job started."""
+        would have thrown away another character's list, unseen). into_zones: the Walk to window's walk,
+        which may end inside a danger zone (never a script's or a message's: nothing would watch the
+        character once they go on). True when the job started."""
         if pid is None:
             pid = self.selected_pid()
         if pid is None:
             self.say(_("No game with the agent is running."))
             return False
-        why = self.errand_on(pid, text, title, walk, expect)
+        why = self.errand_on(pid, text, title, walk, expect, into_zones)
         if why:
             self.say(why)
             return False
         return True
 
     def errand_on(self, pid: int, text: str, title: str, walk: bool = False,
-                  expect: str | None = None) -> str | None:
+                  expect: str | None = None, into_zones: bool = False) -> str | None:
         """A one-off job on a given game (run_errand's, and other programs' through gui/remote.py).
         Returns why it didn't start, or None."""
         if pid in self.runs:
@@ -436,10 +435,12 @@ class RunsMixin(FrameParts):
             return _("{name} isn't logged in on that game any more - nothing was started.",
                      name=settings.profile_display(expect))
         run = Run(text, title, pid, self.on_log, self.on_done, walk=walk, clock=self.clock)
+        run.walk_into_zones = into_zones
         run.locate = self.locate
         run.last_seen = self.last_seen
         run.kind = "errand"
         run.profile = expect or self.character(pid)
+        run.expected_profile = expect or profile_of(snap)    # a menu tool: who is in at the click
         run.character = settings.profile_name(run.profile) or None
         self.runs[pid] = run
         self.last_line[pid] = _("Starting")
@@ -449,9 +450,10 @@ class RunsMixin(FrameParts):
         return None
 
     def errand_for(self, pid: int, text: str, title: str, tell: Callable[[str], None] | None = None,
-                   follows: str | None = None) -> str | None:
+                   follows: str | None = None, home: bool = False) -> str | None:
         """A job asked for by private message, run like the walking assistant (stays where it ends);
-        tell(text) answers the player when it ends by itself."""
+        tell(text) answers the player when it ends by itself. home: the player's `home`, which waits at
+        the door of a poisoned map without its talent."""
         if pid in self.runs:
             return _("Busy - send stop first.")
         if chain_owns(self, pid):
@@ -462,7 +464,9 @@ class RunsMixin(FrameParts):
         run.tell = tell
         run.kind = "errand"
         run.follows = follows
+        run.home_errand = home
         run.profile = self.character(pid)
+        run.expected_profile = run.profile
         run.character = settings.profile_name(run.profile) or None
         self.runs[pid] = run
         self.last_line[pid] = _("Starting")
@@ -510,19 +514,24 @@ class RunsMixin(FrameParts):
         which = self.selected_pid() if pid is None else pid
         run = self.runs.get(which) if which is not None else None
         if run:
+            chain_hook(self, "cancel_shutdown")
             self.say(_("Stopping"), run)
             run.stop()
         elif which is not None and chain_hook(self, "chain_active", which):
+            chain_hook(self, "cancel_shutdown")
             chain_hook(self, "cancel_chain")   # between two characters: no run to stop, the chain itself
         elif which is not None and chain_hook(self, "transfer_active", which):
+            chain_hook(self, "cancel_shutdown")
             chain_hook(self, "cancel_transfer")    # the arnebia transfer, between its two halves
 
     def stop_all(self) -> None:
         """Every bot, and every run waiting to carry on: a game the player closed by hand was
         opened again every minute and a half for five minutes, with no way to keep it closed."""
+        chain_hook(self, "cancel_shutdown")
         cancelled = self.cancel_carry_on()
         cancelled = bool(chain_hook(self, "cancel_chain")) or cancelled
         cancelled = bool(chain_hook(self, "cancel_transfer")) or cancelled
+        cancelled = bool(chain_hook(self, "cancel_waiting_schedules")) or cancelled
         if not self.runs:
             if not cancelled:
                 self.say(_("No bot is running."))
@@ -530,6 +539,22 @@ class RunsMixin(FrameParts):
         self.say(_("Stopping every bot"))
         for run in list(self.runs.values()):
             run.stop()
+
+    def cancel_waiting_schedules(self) -> bool:
+        """The scheduled occurrences waiting for a free game are skipped (stopped by you), not started
+        a moment after Stop every bot. True if there was one."""
+        scheduler: Any = getattr(self, "scheduler", None)
+        if scheduler is None:
+            return False
+        try:
+            gone = scheduler.cancel_waiting(self.now(), _("stopped by you"))
+        except OSError as e:          # kept in memory: the next tick writes it
+            self.say(_("Couldn't save the schedules: {err}", err=e))
+            return True
+        for s in gone:
+            self.say(_("{what} for {who}: {outcome} ({why})", what=schedule.item_of(s)[1], who=s["character"],
+                       outcome=_(schedule.OUTCOMES["skipped"]), why=_("stopped by you")))
+        return bool(gone)
 
     def tagged(self) -> bool:
         """With more than one game, every log line says which character it is about."""

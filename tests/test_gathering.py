@@ -75,11 +75,17 @@ Page: TypeAlias = "list[Entry] | Callable[[Game], list[Entry]]"
 class Game:
     """What gathering and selling use of the Bot, with a game that gathers once started."""
 
-    def __init__(self, map_id: int=1561, vitality: int=20, catches_on: bool=True) -> None:
+    def day_gate(self) -> None:
+        pass                            # no daily stop passed over
+
+    def __init__(self, map_id: int=1561, vitality: int=20, catches_on: bool=True, *,
+                 profession: str = "Fishing", gathered_item: str = "Milkfish") -> None:
         self.clock = Clock()
         self.p: dict[str, Any] = {"use_key": "rctrl", "bag_full_at": 100, "gem_keep_arnebia": 20000}
         self.a = Agent(self)
-        self.skills: dict[str, Any] = SKILLS
+        self.profession, self.gathered_item = profession, gathered_item
+        self.skills: dict[str, Any] = (SKILLS if profession == "Fishing" else
+                                       {"profession": [{"id": 13, "name": profession}], "profession_ranks": {"13": 3}})
         self.character = "Hero"
         self.stop_event = threading.Event()
         self.mid = map_id
@@ -108,7 +114,7 @@ class Game:
         self.stopped = 0
         self.drank = 0
         self.looked = 0
-        self.bag_start = None
+        self.bag_start: dict[int | str, int] | None = None
         self.walk_only = False
         self.kills = 0
         self.travel_walk_only: list[bool] = []   # walk_only on each travel (no fights on the way)
@@ -123,8 +129,8 @@ class Game:
                 self.said.append((self.ms(), "lack of vitality"))
                 break
             self.vitality -= 1
-            self.casts.append({"t": self.ms(), "caster": ME, "seq": len(self.casts), "skill": "Fishing"})
-            self.bag["Milkfish"] = self.bag.get("Milkfish", 0) + 2
+            self.casts.append({"t": self.ms(), "caster": ME, "seq": len(self.casts), "skill": self.profession})
+            self.bag[self.gathered_item] = self.bag.get(self.gathered_item, 0) + 2
             self.next_cast += 2.04
         self.clock.now = max(self.clock.now, end)
 
@@ -196,7 +202,9 @@ class Game:
     def key(self, k: str, ms: int=60) -> None:
         self.pressed.append(k)
         self.a.actions += 1
-        if k == "rctrl" and getattr(self, "cursor", None) == (gathering.PANEL, 1):
+        rows: list[dict[str, Any]] = self.skills.get("profession") or []
+        selected = next((i for i, row in enumerate(rows) if row.get("name") == self.profession), -1)
+        if selected >= 0 and k == "rctrl" and getattr(self, "cursor", None) == (gathering.PANEL, selected):
             if self.gathering:
                 self._stop(self)          # the use key on a skill that is going stops it, asking nothing
                 self.page = None
@@ -206,11 +214,14 @@ class Game:
     def bag_rows(self) -> list[dict[str, Any]]:
         return [{"name": n, "count": c} for n, c in self.bag.items()]
 
+    def bag_items(self) -> list[dict[str, Any]]:
+        return self.bag_rows()          # (no agent version: the rows by name, as for an old agent)
+
     # menus
     def entries(self) -> list[Entry]:
         menus: dict[str, Page] = {
-            "skill": [("Start Fishing", "confirm")],
-            "confirm": [("Fishing; Use the Fishing Skill to catch fish in the specified Water area.", None),
+            "skill": [(f"Start {self.profession}", "confirm")],
+            "confirm": [(f"{self.profession}; Use the {self.profession} Skill.", None),
                         ("Confirm", self._start)]}
         page = menus.get(self.page or "") or self.pages.get(self.page or "")
         return page(self) if callable(page) else (page or [])
@@ -613,6 +624,7 @@ def test_a_run_uses_the_gang_area_then_sells(inner_hall: None, market: None, mon
 def test_gang_collection_is_sold_before_outside_in_each_city(city: int, inner_hall: None,
                                                              monkeypatch: pytest.MonkeyPatch) -> None:
     g = Game(map_id=4004)
+    g.p["only_this_run"] = False        # the sale's own checks: the whole bag is for sale (the box: test_run_bag.py)
     gang_pages(g)
     goods = {"fish_buyer": ("Milkfish", 670), "ore_buyer": ("Silver ore", 600), "herb_buyer": ("Strange bark", 240)}
     assert knowledge.buyer_role("Strange bark") is None    # only the simulated buyer's menu identifies it
@@ -661,6 +673,7 @@ def test_gang_collection_is_sold_before_outside_in_each_city(city: int, inner_ha
 def test_outside_requires_verified_sale_when_enabled(
         enabled: bool, sale_sizes: list[int], outside: bool, market: None, monkeypatch: pytest.MonkeyPatch) -> None:
     g = Game(map_id=1041)
+    g.p["only_this_run"] = False        # the sale's own checks: the whole bag is for sale (the box: test_run_bag.py)
     g.bag["Milkfish"] = 5
     buyer(g, [("Milkfish", 670)])
     offered = iter(sale_sizes)
@@ -686,6 +699,7 @@ def test_outside_requires_verified_sale_when_enabled(
 
 def test_a_menu_only_gathering_item_also_blocks_departure(market: None, monkeypatch: pytest.MonkeyPatch) -> None:
     g = Game(map_id=1041)
+    g.p["only_this_run"] = False        # the sale's own checks: the whole bag is for sale (the box: test_run_bag.py)
     g.bag["Strange shell"] = 5
     buyer(g, [("Strange shell", 670)])
     monkeypatch.setattr(town, "pick", stand_in(town.pick, returning(False)))
@@ -705,7 +719,8 @@ def test_gathering_selling_checkbox_is_saved(monkeypatch: pytest.MonkeyPatch) ->
     dlg = GatheringDialog(frame, "Hero", lambda: None)
     try:
         box = dlg.sell_before_outside
-        assert box.GetLabel() == "Always Sell Gathering Before Going Outside"
+        assert box.GetLabelText() == ("Always sell the gathering before going outside (stored instead when the "
+                                      "Storehouse box above is ticked)")           # (its Alt letter is not part of it)
         assert not box.GetValue()
         box.SetValue(True)
         done: list[int] = []
@@ -717,6 +732,33 @@ def test_gathering_selling_checkbox_is_saved(monkeypatch: pytest.MonkeyPatch) ->
             assert reopened.sell_before_outside.GetValue()
         finally:
             reopened.Destroy()
+    finally:
+        dlg.Destroy()
+        frame.Destroy()
+        app.Yield()
+
+
+def test_the_selling_page_says_what_the_only_this_run_box_does() -> None:
+    """Gathering sells only what it gathered (only_this_run): the page says so, quoting the box by its label."""
+    import wx
+    from unclefarmer.gui.gathering import GatheringDialog
+
+    app = wx.GetApp() or wx.App(False)
+    frame = wx.Frame(None)
+    dlg = GatheringDialog(frame, "Hero", lambda: None)
+    try:
+        texts: list[str] = []
+
+        def collect(window: wx.Window) -> None:
+            for child in window.GetChildren():
+                if isinstance(child, wx.StaticText):
+                    texts.append(child.GetLabel())
+                collect(child)
+        collect(dlg)
+        note = next(t for t in texts if t.startswith("Everything the buyer lists is sold"))
+        assert '"Items with no rule: touch only what this run picked up"' in note and "&" not in note
+        assert "already in the bag when the run began" in note
+        assert "off until you tick it" in note and "Advanced, Other" in note      # where it is, and that it is off
     finally:
         dlg.Destroy()
         frame.Destroy()
@@ -867,6 +909,7 @@ def test_the_gang_list_keeps_the_players_order_once_each() -> None:
 def test_gangless_gatherer_skips_own_gang_without_an_npc_detour(
         configured: list[str], check_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     g = Game(map_id=1041)
+    g.p["only_this_run"] = False        # the sale's own checks: the whole bag is for sale (the box: test_run_bag.py)
     g.bag["Milkfish"] = 5
     me = g.me
     monkeypatch.setattr(g, "me", stand_in(g.me, lambda: dict(me(), side=0)))
@@ -879,7 +922,7 @@ def test_gangless_gatherer_skips_own_gang_without_an_npc_detour(
             raise Stopped("couldn't get into the gang's inner hall")
         return False, "checked the configured area", False
 
-    def sell(b: town.Bot, kinds: tuple[str, ...] = ("fish", "ore", "herb")) -> int:
+    def sell(b: town.Bot, kinds: tuple[str, ...] = ("fish", "ore", "herb"), **how: bool) -> int:
         assert kinds == ("fish",)
         trips.append("fish buyer")
         g.bag["Milkfish"] = 0
@@ -1086,3 +1129,13 @@ def test_an_area_dearer_than_the_limit_is_left_for_the_day(monkeypatch: pytest.M
     assert said and "70000" in said
     assert gathering.too_dear_today(as_bot(g), {"gang_fee_max": 80000}, "StormRiders", "Fishing") is None  # limit raised
     assert gathering.too_dear_today(as_bot(g), cfg, "StormRiders", "Mining") is None                      # another area
+
+
+def test_the_way_back_from_a_fight_ends_off_the_beast(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = Game()
+    off_at: list[tuple[float, float]] = []
+    monkeypatch.setattr(gathering.beasts, "off", stand_in(gathering.beasts.off, lambda b: off_at.append((g.x, g.y))))
+    g.x += 30                                          # the fight took us away
+    place = own()
+    assert gathering._back_to(as_bot(g), place) is True
+    assert off_at == [(float(place["x"]), float(place["y"]))]   # after the trip, not before it

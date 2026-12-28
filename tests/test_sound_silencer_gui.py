@@ -17,7 +17,7 @@ from unclefarmer.link import AgentError
 def editor(monkeypatch: pytest.MonkeyPatch):
     app = wx.GetApp() or wx.App(False)
     initial = [dict(id=5, name="Bell", muted=False), dict(id=7, name="Rain", muted=True)]
-    monkeypatch.setattr(gui.silencer, "load", lambda: [dict(row) for row in initial])
+    monkeypatch.setattr(gui.silencer, "load", lambda strict=False: [dict(row) for row in initial])
     def forbid_save(*args: Any) -> None:
         pytest.fail("Draft editing must not save")
     monkeypatch.setattr(gui.silencer, "save", forbid_save)
@@ -49,7 +49,7 @@ def test_add_move_rename_remove_update_draft_only(editor: Any) -> None:
     assert frame.ids[True] == [10]
 
 
-@pytest.mark.parametrize("text", ["", " ", "0", "100000", "-1", "unknown", "1.5", "9", "5", "7", "١٠", "9" * 5000])
+@pytest.mark.parametrize("text", ["", " ", "0", "100000", "-1", "unknown", "1.5", "9", "5", "7", "١0", "9" * 5000])
 def test_add_rejects_invalid_unknown_and_duplicate_ids(editor: Any, text: str) -> None:
     frame, _parent, _closed = editor
     before = [dict(row) for row in frame.rows]
@@ -77,8 +77,8 @@ def test_context_menu_offers_correct_opposite_list(editor: Any, monkeypatch: pyt
         monkeypatch.setattr(control, "PopupMenu", popup)
         event = wx.ContextMenuEvent(wx.EVT_CONTEXT_MENU.typeId)
         event.SetPosition(wx.DefaultPosition)
-        frame.context_menu(event, muted)
-        assert labels == [destination, "Rename", "Remove"]
+        frame.gestures[muted].on_menu(event)
+        assert labels == ["Add", "Rename", destination, "Remove"]        # (Add is greyed until the sounds are read)
 
 
 def test_close_discards_draft_without_applying(editor: Any) -> None:
@@ -87,6 +87,16 @@ def test_close_discards_draft_without_applying(editor: Any) -> None:
     frame.Close()
     assert closed == [True]
     assert parent.s["sound_silencer"] == []
+
+
+def test_a_window_destroyed_without_being_closed_tells_its_owner_once(editor: Any) -> None:
+    frame, _parent, closed = editor
+    wx.Panel(frame).Destroy()           # a part of the window going is not the window going
+    wx.GetApp().Yield(True)
+    assert not frame.closed and closed == []
+    frame.Destroy()
+    wx.GetApp().Yield(True)
+    assert frame.closed and closed == [True]
 
 
 def test_save_callback_failure_keeps_editable_draft_and_syncs_persisted_settings(editor: Any) -> None:
@@ -196,11 +206,56 @@ def test_successful_save_ends_modal_dialog_with_ok(editor: Any) -> None:
     frame.Destroy()
 
 
+def test_a_save_that_waits_for_a_script_closes_the_dialog_and_says_so(editor: Any) -> None:
+    frame, _parent, _closed = editor
+    assert frame.deferred is False
+    wx.CallAfter(frame.saved, "", [dict(row) for row in frame.rows], True)
+    assert frame.ShowModal() == wx.ID_OK and frame.deferred is True
+    frame.Destroy()
+
+
+def test_an_error_never_counts_as_a_save_that_waits(editor: Any) -> None:
+    frame, _parent, _closed = editor
+    frame.saved("Sound settings were saved, but active muting could not be confirmed: closed", None, True)
+    assert frame.deferred is False and not frame.closed
+
+
+def test_the_save_worker_tells_whether_a_script_held_the_game(editor: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """silencer.save is False while a script holds the game's mute list: the dialog's save worker says so."""
+    frame, _parent, _closed = editor
+    told: list[tuple[Any, ...]] = []
+
+    def call_after(callback: Any, *args: Any) -> None:
+        told.append(args)
+    monkeypatch.setattr(gui.wx, "CallAfter", call_after)
+    for answer in (False, True, None):                        # (None: a stand-in that returns nothing is not "waiting")
+        def save(rows: Any, link: Any, pid: int | None = None, answer: bool | None = answer) -> bool | None:
+            return answer
+        monkeypatch.setattr(gui.silencer, "save", save)
+        frame.save_worker([dict(row) for row in frame.rows])
+    assert [args[2] for args in told] == [True, False, False]
+
+
+def test_the_save_worker_passes_the_game_it_saves_for(editor: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    frame, _parent, _closed = editor
+    seen: list[int | None] = []
+
+    def save(rows: Any, link: Any, pid: int | None = None) -> bool:
+        seen.append(pid)
+        return True
+    def call_after(callback: Any, *args: Any) -> None:
+        pass
+    monkeypatch.setattr(gui.silencer, "save", save)
+    monkeypatch.setattr(gui.wx, "CallAfter", call_after)
+    frame.save_worker([dict(row) for row in frame.rows])
+    assert seen == [42]
+
+
 def test_draft_edits_discard_on_reopen_then_save_restores_lists_and_names(editor: Any,
                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     frame, parent, _closed = editor
     saved = [dict(row) for row in frame.rows]
-    monkeypatch.setattr(gui.silencer, "load", lambda: [dict(row) for row in saved])
+    monkeypatch.setattr(gui.silencer, "load", lambda strict=False: [dict(row) for row in saved])
     frame.rename(5, "Unsaved name")
     frame.remove(7)
     frame.move(5)
@@ -251,3 +306,121 @@ def test_draft_edits_discard_on_reopen_then_save_restores_lists_and_names(editor
         assert restored.lists[False].GetString(0) == "10"
     finally:
         restored.Destroy()
+
+
+# ---------------------------------------------------------------- saving before the sounds are listed
+@pytest.fixture
+def early(monkeypatch: pytest.MonkeyPatch):
+    """The dialog as it is just after opening: the available sound IDs are still being read."""
+    app = wx.GetApp() or wx.App(False)
+    initial = [dict(id=5, name="Bell", muted=False), dict(id=7, name="Rain", muted=True)]
+    monkeypatch.setattr(gui.silencer, "load", lambda strict=False: [dict(row) for row in initial])
+    parent = wx.Frame(None)
+    parent.s = {"sound_silencer": []}  # type: ignore[attr-defined]
+    frame = gui.SilencerDialog(parent, 42, "Hero", lambda: None, start_discovery=False)
+    yield frame
+    if not frame.closed:
+        frame.Destroy()
+    parent.Destroy()
+    app.ProcessPendingEvents()
+
+
+def test_saving_before_the_sounds_are_read_waits_instead_of_calling_them_unavailable(early: Any) -> None:
+    early.save()
+    assert not early.saving and early.save_button.IsEnabled()
+    status = early.status.GetValue()
+    assert "Still reading" in status and "not available" not in status
+
+
+def test_saving_goes_through_once_the_sounds_are_read(early: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[Any] = []
+
+    class Thread:
+        def __init__(self, **kwargs: Any) -> None:
+            started.append(kwargs)
+
+        def start(self) -> None:
+            pass
+    monkeypatch.setattr(gui.threading, "Thread", Thread)
+    early.save()
+    assert started == []
+    early.discovered({5, 7})
+    early.save()
+    assert early.saving and len(started) == 1
+
+
+def test_a_sound_missing_from_the_files_is_still_called_unavailable_once_they_are_read(early: Any) -> None:
+    early.discovered({5})
+    early.save()
+    assert not early.saving and "7" in early.status.GetValue() and "not available" in early.status.GetValue()
+
+
+def test_an_empty_list_can_be_saved_before_the_sounds_are_read(early: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[Any] = []
+
+    class Thread:
+        def __init__(self, **kwargs: Any) -> None:
+            started.append(kwargs)
+
+        def start(self) -> None:
+            pass
+    monkeypatch.setattr(gui.threading, "Thread", Thread)
+    early.rows = []
+    early.save()
+    assert early.saving and len(started) == 1
+
+
+def test_adding_before_the_sounds_are_read_waits_instead_of_calling_it_unavailable(early: Any) -> None:
+    before = [dict(row) for row in early.rows]
+    early.entry.SetValue("10")
+    early.add()
+    status = early.status.GetValue()
+    assert "Still reading" in status and "not in this game" not in status
+    assert early.rows == before and early.entry.GetValue() == "10"       # nothing added, nothing lost
+
+
+def test_an_invalid_id_is_still_told_so_before_the_sounds_are_read(early: Any) -> None:
+    early.entry.SetValue("0")
+    early.add()
+    assert "between 1 and 99999" in early.status.GetValue()
+
+
+def test_adding_goes_through_once_the_sounds_are_read(early: Any) -> None:
+    early.entry.SetValue("10")
+    early.add()
+    early.discovered({5, 7, 10})
+    early.add()
+    assert 10 in early.ids[False] and early.entry.GetValue() == ""
+
+
+def test_a_saved_list_that_cannot_be_read_is_told_and_cannot_be_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = wx.GetApp() or wx.App(False)
+    spoken: list[str] = []
+
+    def speak(text: str, interrupt: bool = False) -> bool:
+        spoken.append(text)
+        return True
+    monkeypatch.setattr(gui.speech, "speak", speak)
+
+    def refuse(strict: bool = False) -> Any:
+        raise ValueError("Sound ID 7 is already in the list.")
+    monkeypatch.setattr(gui.silencer, "load", refuse)
+    parent = wx.Frame(None)
+    frame = gui.SilencerDialog(parent, 42, "Hero", lambda: None, start_discovery=False)
+    try:
+        assert "not valid" in frame.status.GetValue() and "already in the list" in frame.status.GetValue()
+        assert spoken == [frame.status.GetValue()]
+        frame.discovered({5})
+        assert "not valid" in frame.status.GetValue()          # reading the sounds doesn't wipe it
+        assert not frame.save_button.IsEnabled() and not frame.add_button.IsEnabled()
+    finally:
+        frame.Destroy()
+        parent.Destroy()
+        app.ProcessPendingEvents()
+
+
+def test_add_reads_an_arabic_indic_sound_id(editor: Any) -> None:
+    frame, _parent, _closed = editor
+    frame.entry.SetValue("\u0661\u0660")
+    frame.add()
+    assert 10 in frame.ids[False]

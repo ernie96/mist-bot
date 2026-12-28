@@ -28,20 +28,27 @@ One command per line; `#` starts a comment. Blocks end with `end`.
                                      Triggers lists don't run around it (Run, Autopilot writes it)
     enhance [check]                  run the Equipment Enhancer as set in Tools (check: only look)
     chores [check] [only=a,b]        the day's chores as set in Tools, Daily chores, each once a game
-                                     day: bank, pet_rebirth, contribution_chests, donation, construction, feed, secret_room
+                                     day: bank, pet_rebirth, contribution_chests, donation, construction, firing, feed,
+                                     secret_room
     bounties [check]                 ask the officers ticked in Tools, Hunting bounties for what they pay
     construction_scan [publish=<kind>]  read how far the gang's constructions are; or send the last report
-                                     (announcement, broadcast or system: it takes a gang elder);
+                                     (announcement, broadcast or system, or several such as
+                                     announcement,system: it takes a gang elder);
                                      auto=<kind> scans and publishes if there is something new;
+                                     add highlands_first=yes or highlands_first=no: the highlands
+                                     listed before the camps in the report;
                                      add lines=yes or lines=no for an announcement: a line to each highland
                                      or one line (without it, Tools, Construction scanner decides);
                                      add taken=yes or taken=no: the highlands taken from other gangs too
     gather [check]                   fish, mine or collect herbs as set in Tools, Gathering: the
-                                     gang's area once a day, then outside; sells the collection
+                                     gang's area once a day, then outside; sells the collection (only
+                                     what it gathered with "only what this run picked up" ticked)
     lose_xp [check]                  die to guards until the next level needs the experience set
-                                     in Tools, XP loser (check: only read the numbers and look)
-    dungeon [check] [<cave>]         the cave named (Spider cave, Scorpion Cave), else the one chosen in
-                                     Tools, Dungeons - one a game day: supplies first, then all 15 minutes inside
+                                     in Tools, XP loser, or until the amount set there is lost - again
+                                     each time the line runs (check: only read the numbers and look)
+    dungeon [check] [<cave>]         the cave named (Spider cave, Scorpion Cave, Bottomless pit, White Bone
+                                     Cave), else the one chosen in Tools, Dungeons - one a game day:
+                                     supplies first, then all 15 minutes inside
     sell_collection [fish|ore|herb|all]   sell the collection in the bag: the buyer for the character's
                                      gathering skill first, then those for the other goods in it (bought
                                      or got any other way), never what the bag manager keeps; or only
@@ -62,7 +69,18 @@ One command per line; `#` starts a comment. Blocks end with `end`.
     sell <item> [count]              sell to the NPC that buys it (all, if no count)
     withdraw <count> <item>          take out of the storehouse
     deposit <item> [count]           put into the storehouse (all, if no count)
-    login [character]                select this saved character before the script runs
+    login [character]                select this saved character before the script runs (first line only)
+    end_at start|safe|hearthstone|here|<map> [at x,y]   where the run ends
+    keep_drop <minutes>              save this much of the day's drop time this run (0 to 1440)
+    keep_level <experience>          stop once the next level needs less experience than this
+    market scan|search|seller|buy ...   the Market searcher and buyer, as set in Tools, Market
+    manage_team                      set the team up, then manage it until the run is stopped
+    chat <room> <text>               a line on a game chat channel (global map nearby gang team
+                                     international private); {expression} is filled in as in say
+    use <item>                       use an item from the bag; `used` says whether it went
+    wait_until <condition> [timeout=<seconds>]   wait for the condition (60 seconds unless said);
+                                     `wait_met` says whether it came true
+    call <name>                      run a `sub` block
     walk <x> <y>                     walk to a cell on the current map
     farm [map=<map>] [minutes=N] [kills=N] [patrol=random|full|quick|short|points] [area=x1,y1,x2,y2]
          [points=x,y;x,y;...] [nogo=x,y,radius;...]
@@ -75,7 +93,11 @@ One command per line; `#` starts a comment. Blocks end with `end`.
     hold <key> <seconds>             hold a key down
     wait <seconds>
     sound_watch <ids>                set the game's WATCH filter: IDs/ranges, all, or off
-    sound_mute <ids>                 set the game's MUTE filter (persists until changed)
+                                     (stays until changed or the game exits; not put back when the script ends)
+    sound_mute <ids>                 set the game's MUTE filter, in place of the Sound Silencer's list
+                                     until this script ends (finished, Stop or an error): then the Silencer's
+                                     saved list is put back - a Before or After farming step's too, at its
+                                     own end (a Save in the Silencer waits for that end)
     sound_wait <ids> [timeout=N]     wait for a new matching sound request; seconds, default 30
                                      sets sound_received, sound_id, sound_x, sound_y, sound_muted
                                      temporary listening ends after the wait; WATCH stays unchanged
@@ -94,7 +116,11 @@ One command per line; `#` starts a comment. Blocks end with `end`.
 
 Conditions and expressions use: hp maxhp hp_pct mp maxmp mp_pct level map map_name x y kills
 minutes clock ("HH:MM") monsters drop_left, your own `set` names, numbers, "text", and/or/not,
-< <= > >= == !=, + - * / and the functions bag("item"), random(a, b), min, max, abs, round, int.
+< <= > >= == !=, + - * / and the functions bag("item"), random(a, b), min, max, abs, round, int,
+near("player") (tiles to that player in view, -1 when not). Also: boss and boss_dist (the nearest
+field boss in view and its distance), in_dungeon, bag_pct, deaths, used (use), wait_met (wait_until)
+and sound_positioned (sound_wait). A name that is neither one of these nor given by a `set` is
+refused when the script is checked; names are written in small letters.
 mp, maxmp, mp_pct and level come from the game (the own-HP key and the character sheet); they are -1
 until they have been seen. What this run earned: arnebia_gained contribution_gained xp_gained
 levels_gained shards_gained, e.g. `stop_when contribution_gained >= 5000`. drop_left: minutes of the
@@ -115,15 +141,16 @@ import shlex
 import time
 from typing import Any
 
-from .. import atlas, chat, dungeons, jsonio, knowledge, sounds, stats
+from .. import atlas, chat, dungeons, jsonio, knowledge, numerals, silencer, sounds, stats
 from ..settings import LEVEL_KEEP_MOST
+from ..keynames import key_ok
 from ..link import AgentError
 from ..clock import CLOCK, Clock, clock_for
 from ..i18n import N_, _
-from . import (activities, bosses, chores, constructionscan, dungeon, follow, keyboard, market, restarts, resume, survey,
-               transfer, teamlead, town, xpcard)
+from . import (activities, bosses, chores, constructionscan, dungeon, follow, keyboard, market, menus, poisonmap,
+               restarts, resume, survey, transfer, teamlead, town, triggers, xpcard)
 from .bot import Bot, Respawned, Stopped
-from .botparts.base import GameLost, WrongCharacter
+from .botparts.base import DayOver, FarmRefused, GameBroken, GameLost, WrongCharacter
 from collections.abc import Callable, Mapping
 
 def _at(rest: str, n: int):
@@ -136,6 +163,10 @@ def _at(rest: str, n: int):
 
 BEST_MAP = "best"        # farm map=best: the best map for the character's level when the line runs
 BLOCKS = ("repeat", "while", "if", "sub", "on_stop")
+# commands that move nobody: a `survey here` after only those is still where the run began
+MOVE_NOBODY = frozenset({"login", "end_at", "triggers", "keep_drop", "keep_level", "set", "say", "chat", "wait",
+                         "wait_until", "stop_when", "sound_watch", "sound_mute", "sound_wait", "heal", "call",
+                         "break", "stop", "elif", "else", "end", keyboard.COMMAND}) | frozenset(BLOCKS)
 END_WORDS = ("start", "safe", "hearthstone", "here")
 COMMANDS = ("login", "end_at", "keep_drop", "keep_level", "travel", "go", "talk", "choose", "visit", "restock", "gem_maker", "gem_breaker", "potion_maker", "craft_equipment", "triggers", "enhance", "chores", "bounties", "construction_scan", "gather", "lose_xp", "dungeon", "sell_collection", "buy_collection", "market", "transfer", "sell_shards", "clean_bag", "update_shard_prices", "store_items", "survey", "follow", "come", "buy", "sell", "withdraw", "deposit", "walk", "farm", "key", "hold", "wait", "say", "set", "heal", "hearthstone", "manage_team",
             "stop_when", "stop", "break", "call", "elif", "else", "end",
@@ -153,6 +184,7 @@ CHAT_GAP = 3.0               # seconds between two chat lines to one room, at le
 CHAT_MOST = 300              # characters in one chat line, at most
 WAIT_UNTIL_MOST = 86400.0    # wait_until's timeout: at most a day
 WAIT_UNTIL_LOOK = 0.5        # ... and how often it looks
+SHEET_FRESH = 120           # seconds a character sheet's MP still counts as "now" (as health.mp_now)
 
 
 SKIPPED_MOST = 10     # farms in a row skipped as already done: a repeat with nothing left to farm
@@ -180,6 +212,8 @@ _BIN: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
 _CMP: dict[type[ast.cmpop], Callable[[Any, Any], Any]] = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
         ast.Eq: operator.eq, ast.NotEq: operator.ne}
 FUNCTIONS = ("bag", "random", "min", "max", "abs", "round", "int", "near")
+RESERVED = ("true", "false", "True", "False")      # read as what they are, never as a `set` value (a function's name can hold one: bag, round...)
+HOLD_MOST = 86400.0          # hold's seconds: a day at most (as wait_until), not "until Stop" by a typo
 
 # Scripts are player-written files: bound what one can make the app allocate. These are far above
 # any real script (a few dozen lines, a handful of nested blocks, short expressions) and keep a
@@ -282,20 +316,29 @@ def _sized(value: Any) -> Any:
     return value
 
 
+class _Unset(KeyError):
+    """A name read before any `set` gave it a value (a KeyError from anything else is not this)."""
+
+
+def _name_value(name: str, names: Mapping[str, Any]) -> Any:
+    """The value a name stands for: true or false, or what the game or a `set` gave it."""
+    if name in ("true", "True"):
+        return True
+    if name in ("false", "False"):
+        return False
+    if name not in names:
+        raise _Unset(name)
+    found = names[name]
+    return found.get() if isinstance(found, _Later) else found    # (read from the game only now)
+
+
 def evaluate(node: ast.expr, names: Mapping[str, Any], funcs: Mapping[str, Callable[..., Any]]) -> Any:
     """The value of a checked expression (compile_expr). Any: a script's values are whatever its
     variables and the game's numbers hold - numbers, text, true or false."""
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.Name):
-        if node.id in ("true", "True"):
-            return True
-        if node.id in ("false", "False"):
-            return False
-        if node.id not in names:
-            raise KeyError(node.id)
-        found = names[node.id]
-        return found.get() if isinstance(found, _Later) else found    # (read from the game only now)
+        return _name_value(node.id, names)
     if isinstance(node, ast.BoolOp):
         vals = (evaluate(v, names, funcs) for v in node.values)
         return all(vals) if isinstance(node.op, ast.And) else any(vals)
@@ -306,6 +349,8 @@ def evaluate(node: ast.expr, names: Mapping[str, Any], funcs: Mapping[str, Calla
         left, right = evaluate(node.left, names, funcs), evaluate(node.right, names, funcs)
         if isinstance(node.op, ast.Mult) and (isinstance(left, (str, bytes)) or isinstance(right, (str, bytes))):
             raise ValueError(_("text can't be multiplied"))   # "a" * 10**9 would eat the memory
+        if isinstance(node.op, ast.Mod) and isinstance(left, (str, bytes)):
+            raise ValueError(_("text can't be formatted"))   # "%999999999d" % 1 allocates before any size check
         return _sized(_BIN[type(node.op)](left, right))   # compile_expr let only these operators through
     if isinstance(node, ast.Compare):
         left = evaluate(node.left, names, funcs)
@@ -336,12 +381,17 @@ class Node:
 
 
 def _strip_comment(text: str) -> str:
+    """The line without its # comment. A quote opens at the start of a word (or after `=`); an
+    apostrophe inside a word ("it's", "Mary's Shop") is only a letter, or the comment after it
+    was kept as part of the text."""
     out: list[str] = []
     quote: str | None = None
-    for ch in text:
+    for i, ch in enumerate(text):
         if quote:
             if ch == quote:
                 quote = None
+        elif ch == "'" and 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum():
+            pass                      # an apostrophe in a word
         elif ch in "\"'":
             quote = ch
         elif ch == "#":
@@ -369,12 +419,14 @@ def parse(text: str) -> tuple[list[Node], dict[str, list[Node]], list[Node]]:
         rest = parts[1].strip() if len(parts) > 1 else ""
         if word not in COMMANDS:
             raise ScriptError(n, _("unknown command: {cmd}", cmd=word))
+        if word in ("end", "else"):
+            _no_words(word, rest, n)
         if word == "end":
             _parse_end(stack, subs, on_stop, n)
         elif word in ("elif", "else"):
             _parse_branch(stack[-1], word, rest, n)
         else:
-            _parse_command(stack, word, rest, n)
+            _parse_command(stack, subs, word, rest, n)
     if len(stack) > 1:
         raise ScriptError(stack[-1].line, _("'{word}' block has no 'end'", word=stack[-1].kind))
     _check_script(root.body, subs, on_stop)
@@ -402,7 +454,7 @@ def _parse_branch(top: Node, word: str, rest: str, n: int):
     top.body = top.branches[-1][1]
 
 
-def _parse_command(stack: list[Node], word: str, rest: str, n: int):
+def _parse_command(stack: list[Node], subs: dict[str, list[Node]], word: str, rest: str, n: int):
     """Any other command: checked, put in the block on top, and opening a block of its own when it
     is one (sub and on_stop only at the top level)."""
     node = Node(word, n, rest)
@@ -412,6 +464,8 @@ def _parse_command(stack: list[Node], word: str, rest: str, n: int):
             raise ScriptError(n, _("'{word}' must be at the top level, not inside a block", word=word))
         if word == "sub" and not rest:
             raise ScriptError(n, _("a sub needs a name"))
+        if word == "sub" and rest in subs:
+            raise ScriptError(n, _("there is already a sub named {name}", name=rest))
         stack.append(node)
         return
     stack[-1].body.append(node)
@@ -427,18 +481,78 @@ def _parse_command(stack: list[Node], word: str, rest: str, n: int):
 def _check_script(main: list[Node], subs: dict[str, list[Node]], on_stop: list[Node]):
     """What can only be checked once the whole script is read: calls, recursion, breaks."""
     _check_calls(main, subs)
-    for node in main[1:]:
-        if node.kind == "login":
-            raise ScriptError(node.line, _("login must be the first command in a script"))
+    _check_login(main[1:] + [node for node in main[:1] if node.kind != "login"])   # the first line may be one
     for body in list(subs.values()) + [on_stop]:
         _check_calls(body, subs)
-        for node in body:
-            if node.kind == "login":
-                raise ScriptError(node.line, _("login must be the first command in a script"))
+        _check_login(body)
     _check_recursion(subs)
+    _check_names(main, subs, on_stop)
     _check_breaks(main, False)
     for body in list(subs.values()) + [on_stop]:
         _check_breaks(body, False)
+
+
+def _expressions(nodes: list[Node]) -> list[tuple[int, ast.expr]]:
+    """Every expression of the nodes, nested blocks included, with its line: a condition, a `set`
+    value, a farm's until=, the {values} of a say or a chat."""
+    found: list[tuple[int, ast.expr]] = []
+    for node in nodes:
+        if node.expr is not None:
+            found.append((node.line, node.expr))
+        for cond, body in node.branches:
+            if cond is not None and cond is not node.expr:
+                found.append((node.line, cond))
+            found += _expressions(body)
+        if node.kind != "if":
+            found += _expressions(node.body)
+        until = node.opts.get("until")
+        if isinstance(until, ast.expr):
+            found.append((node.line, until))
+        found += [(node.line, part) for part in node.opts.get("parts", []) if not isinstance(part, str)]
+    return found
+
+
+def _names_in(expr: ast.expr) -> list[str]:
+    """The values an expression reads (not the functions it calls)."""
+    called = {id(call.func) for call in ast.walk(expr) if isinstance(call, ast.Call)}
+    return [n.id for n in ast.walk(expr) if isinstance(n, ast.Name) and id(n) not in called]
+
+
+def _check_names(main: list[Node], subs: dict[str, list[Node]], on_stop: list[Node]):
+    """A value read that is neither the game's (VARIABLES) nor given by some `set` of the script
+    is a typo or a capital (HP_PCT): it would only be found where the line runs, in a branch that
+    may be reached once in a night."""
+    bodies = [main, on_stop, *subs.values()]
+    known = set(VARIABLES) | set(RESERVED)
+
+    def sets(nodes: list[Node]) -> set[str]:
+        out: set[str] = set()
+        for node in nodes:
+            if node.kind == "set":
+                out.add(node.opts["name"])
+            out |= sets(node.body)
+            for _c, body in node.branches:
+                out |= sets(body)
+        return out
+    for body in bodies:
+        known |= sets(body)
+    for body in bodies:
+        for line, expr in _expressions(body):
+            for name in _names_in(expr):
+                if name not in known:
+                    raise ScriptError(line, _("{name} isn't a value of the game or one made with set (small letters; "
+                                              "the list is in the script help)", name=name))
+
+
+def _check_login(nodes: list[Node]):
+    """`login` is read from the very first line only (login_target): anywhere else, in a block
+    included, it would be accepted and do nothing."""
+    for node in nodes:
+        if node.kind == "login":
+            raise ScriptError(node.line, _("login must be the first command in a script"))
+        _check_login(node.body)
+        for _c, body in node.branches:
+            _check_login(body)
 
 
 def _check_breaks(nodes: list[Node], in_loop: bool):
@@ -492,7 +606,7 @@ def _check_recursion(subs: dict[str, list[Node]]):
                 target = call.args
                 if color.get(target) == 1:
                     raise ScriptError(call.line, _("recursion is not allowed: {name} ends up calling itself",
-                                                   name=start))
+                                                   name=target))
                 if not color.get(target):
                     color[target] = 1
                     stack.append((target, iter(edges[target])))
@@ -503,8 +617,19 @@ def _check_recursion(subs: dict[str, list[Node]]):
 
 
 def _split(rest: str, line: int) -> list[str]:
+    """The words of a line, "double" or 'single' quotes keeping a name with spaces whole. A line with
+    an apostrophe inside a word (talk Mary's Shop, use Dragon's Blood) is read with double quotes
+    only, so a name with an apostrophe needs no quoting: read with single quotes too, two such names
+    would pair their apostrophes and lose them (use Dragon's Blood and Phoenix's Feather)."""
+    if not re.search(r"[^\W_]'[^\W_]", rest):
+        try:
+            return shlex.split(rest, posix=True)
+        except ValueError:
+            pass
+    lexer = shlex.shlex(rest, posix=True)
+    lexer.whitespace_split, lexer.commenters, lexer.quotes = True, "", '"'
     try:
-        return shlex.split(rest, posix=True)
+        return list(lexer)
     except ValueError:
         raise ScriptError(line, _("unbalanced quotes"))
 
@@ -534,6 +659,27 @@ def _number(text: str, line: int, what: str) -> float:
     return value
 
 
+def _at_least_zero(text: str, line: int, what: str) -> float:
+    """A number that can't be negative (a time, a count, a cell)."""
+    value = _number(text, line, what)
+    if value < 0:
+        raise ScriptError(line, _("{what} can't be negative, not {value}", what=what, value=text))
+    return value
+
+
+def _whole(text: str, line: int, what: str) -> int:
+    """A whole number, 0 or more (int() of 0.5 would have made a limit of 0, "no limit")."""
+    value = _at_least_zero(text, line, what)
+    if value != int(value):
+        raise ScriptError(line, _("{what} must be a whole number, not {value}", what=what, value=text))
+    return int(value)
+
+
+def _digits(text: str) -> bool:
+    """Only true decimal digits of one script (0-9, Arabic, Persian...), not "\u00b2"."""
+    return numerals.is_number(text)
+
+
 def _prepare(node: Node):
     """Check a command's arguments as it is read, so mistakes show before anything runs. One
     function per command (PREPARE); a command missing from it takes no arguments to check."""
@@ -542,12 +688,21 @@ def _prepare(node: Node):
         prep(node, node.args, node.line)
 
 
+def _no_words(word: str, rest: str, n: int):
+    if rest:
+        raise ScriptError(n, _("{cmd} takes nothing after it (found: {rest})", cmd=word, rest=rest))
+
+
+def _prep_nothing(node: Node, rest: str, n: int):
+    _no_words(node.kind, rest, n)
+
+
 def _prep_condition(node: Node, rest: str, n: int):
     node.expr = compile_expr(rest, n)
 
 
 def _prep_repeat(node: Node, rest: str, n: int):
-    node.opts["times"] = int(_number(rest, n, "repeat")) if rest else None
+    node.opts["times"] = _whole(rest, n, "repeat") if rest else None
 
 
 def _prep_set(node: Node, rest: str, n: int):
@@ -557,6 +712,8 @@ def _prep_set(node: Node, rest: str, n: int):
         raise ScriptError(n, _("write it as: set name = value"))
     if name in VARIABLES:
         raise ScriptError(n, _("{name} is read from the game and can't be set", name=name))
+    if name in RESERVED:
+        raise ScriptError(n, _("{name} is a word of the script language and can't be set", name=name))
     node.opts["name"], node.expr = name, compile_expr(expr, n)
 
 
@@ -574,6 +731,7 @@ def _prep_end_at(node: Node, rest: str, n: int):
     rest2, cell = _at(rest, n)
     mid = atlas.resolve(" ".join(_split(rest2, n))) if rest2.strip() else None
     if mid is None:
+        _shared_name(n, " ".join(_split(rest2, n)))
         raise ScriptError(n, _("end_at takes start, safe, hearthstone, here, or a map (and 'at x,y'): {what}",
                                what=rest))
     node.opts["end"] = ("place", mid, cell)
@@ -583,19 +741,27 @@ def _prep_keep_drop(node: Node, rest: str, n: int):
     """keep_drop <minutes>: the day's drop time this run leaves unused (the character's setting
     otherwise). 0 uses all of it."""
     word = rest.strip()
-    if not word.isdigit() or int(word) > 1440:
+    minutes = numerals.to_int(word)
+    if minutes is None or minutes > 1440:
         raise ScriptError(n, _("keep_drop takes the minutes of drop time to save, 0 to 1440: {what}", what=rest))
-    node.opts["minutes"] = int(word)
+    node.opts["minutes"] = minutes
 
 
 def _prep_keep_level(node: Node, rest: str, n: int):
     """keep_level <experience>: this run stops once the next level needs less experience than
     that (the character's "Stop before the next level" otherwise). 0: no such stop this run."""
     word = rest.strip().replace(",", "")
-    if not word.isdigit() or int(word) > LEVEL_KEEP_MOST:
+    xp = numerals.to_int(word)
+    if xp is None or xp > LEVEL_KEEP_MOST:
         raise ScriptError(n, _("keep_level takes the experience the next level must still need, 0 to {most}: {what}",
                                most=LEVEL_KEEP_MOST, what=rest))
-    node.opts["xp"] = int(word)
+    node.opts["xp"] = xp
+
+
+def _shared_name(n: int, where: str) -> None:
+    """The line's error when the name is shared by several maps (resolve gives none for those)."""
+    if len(atlas.homonyms(where)) > 1:
+        raise ScriptError(n, _("unknown map (or several share that name; use the number): {map}", map=where))
 
 
 def _map_of(where: str, n: int):
@@ -692,10 +858,13 @@ def _prep_survey(node: Node, rest: str, n: int):
     node.opts["brief"] = w.lower() == "brief" or w.lower().endswith(" brief")
     if node.opts["brief"]:
         w = w[:-len("brief")].strip()
-    w = w or "cities"
-    if w not in ("cities", "all", "everything", "here"):
+    w = (w or "cities").strip()
+    if w.lower() in ("cities", "all", "everything", "here"):
+        w = w.lower()
+    else:
         mid = atlas.resolve(w)
         if mid is None:
+            _shared_name(n, w)
             raise ScriptError(n, _("survey cities, survey all, survey everything, survey here, or survey <map>, each with brief after it or not"))
         w = [mid]
     node.opts["scope"] = w
@@ -747,7 +916,8 @@ def _prep_chores(node: Node, rest: str, n: int):
 
 def _construction_scan_words(words: list[str]) -> dict[str, str] | None:
     """construction_scan's words as {word: value}, or None when they don't make sense: at most one of
-    publish= / auto= / then= (a kind), lines= (publishing only) and taken= (scanning only), each once.
+    publish= / auto= / then= (a kind, or several with commas), lines= (publishing only), taken= (scanning
+    only) and highlands_first=, each once.
     then= is auto= that still scans when the character can't publish (the scanner window's box)."""
     got: dict[str, str] = {}
     for word in words:
@@ -757,9 +927,11 @@ def _construction_scan_words(words: list[str]) -> dict[str, str] | None:
         got[key] = value
     hows = [h for h in ("publish", "auto", "then") if h in got]
     kinds = tuple(constructionscan.ENTRIES)
-    if set(got) - {"publish", "auto", "then", "lines", "taken"} or len(hows) > 1 or any(got[h] not in kinds for h in hows):
+    if set(got) - {"publish", "auto", "then", "lines", "taken", "highlands_first"} or len(hows) > 1:
         return None
-    if any(got[w] not in ("yes", "no") for w in ("lines", "taken") if w in got):
+    if any(k not in kinds for h in hows for k in got[h].split(",")):
+        return None
+    if any(got[w] not in ("yes", "no") for w in ("lines", "taken", "highlands_first") if w in got):
         return None
     if ("lines" in got and not hows) or ("taken" in got and "publish" in got):
         return None
@@ -770,14 +942,16 @@ def _prep_construction_scan(node: Node, rest: str, n: int):
     got = _construction_scan_words(rest.split())
     if got is None:
         raise ScriptError(n, _("write it as: construction_scan, construction_scan publish=broadcast or "
-                               "construction_scan auto=broadcast (announcement, broadcast or system), "
+                               "construction_scan auto=broadcast (announcement, broadcast or system, or "
+                               "several with commas and no space: announcement,broadcast), "
                                "and for an announcement add lines=yes or lines=no to choose a line to each "
                                "highland or one line; add taken=yes or taken=no to a scan to choose whether "
-                               "the highlands taken from other gangs are read too"))
+                               "the highlands taken from other gangs are read too; add highlands_first=yes "
+                               "or highlands_first=no to choose the order of the report"))
     for how in ("publish", "auto", "then"):
         if how in got:
             node.opts[how] = got[how]
-    for word in ("lines", "taken"):
+    for word in ("lines", "taken", "highlands_first"):
         if word in got:
             node.opts[word] = got[word] == "yes"
 
@@ -793,7 +967,7 @@ def _prep_sell_collection(node: Node, rest: str, n: int):
 MARKET_HOW = N_("write it as: market scan [sellers] | market search [item=\"<name>\"] [cheapest] [max=<price>] "
                   "[category=<name>] [pages=<n>] | market search mylist [pages=<n>] | "
                   "market seller <id>[,<id>] | "
-                  "market buy [check] [item=\"<name>\" count=<n> max=<price> [cap=<gold>]]")
+                  "market buy [check] [item=\"<name>\" count=<n> max=<price> [partial] [cap=<gold>]]")
 
 
 def _prep_market(node: Node, rest: str, n: int):
@@ -819,14 +993,14 @@ def _prep_market(node: Node, rest: str, n: int):
             o.setdefault("sellers", []).extend(ids)
         elif not _eq and key == "mylist" and what == "search":
             o["mylist"] = True
-        elif not _eq and key in ("sellers", "check", "cheapest"):
+        elif not _eq and (key in ("sellers", "check", "cheapest") or (key == "partial" and what == "buy")):
             o[key] = True
             if key == "cheapest":
                 o["kind"] = "cheapest"
         elif key == "item":
             o["names"] = market.names_of(value)
-        elif key in ("max", "count", "pages", "cap") and value.isdigit():
-            o["max_price" if key == "max" else key] = int(value)
+        elif key in ("max", "count", "pages", "cap") and _digits(value):
+            o["max_price" if key == "max" else key] = numerals.to_int(value)
         elif key == "category" and value.lower() in cats:
             o["cat"] = cats[value.lower()]
         else:
@@ -835,9 +1009,25 @@ def _prep_market(node: Node, rest: str, n: int):
         raise ScriptError(n, _("market search mylist takes only pages=<n>: each item keeps its own most a unit"))
     if what == "seller" and not o.get("sellers"):
         raise ScriptError(n, _("market seller needs seller IDs: market seller 1234,5678"))
-    if what == "buy" and o.get("names") and not o.get("count"):
-        raise ScriptError(n, _("how many? write count=<n>"))
+    if what == "buy":
+        _check_market_buy(o, n)
     node.opts.update(o)
+
+
+def _check_market_buy(o: Mapping[str, Any], n: int) -> None:
+    """A script's buy asks nothing: it says which item, how many and at what price at most. With
+    no item it takes the lots ticked in the window, and no other word."""
+    if "names" not in o:
+        if set(o) - {"what", "check"}:
+            raise ScriptError(n, _("without item=, market buy buys the lots ticked in the window and takes only "
+                                   "check"))
+        return
+    if not o["names"]:
+        raise ScriptError(n, _(MARKET_HOW))
+    if not o.get("count"):
+        raise ScriptError(n, _("how many? write count=<n>"))
+    if "max_price" not in o:
+        raise ScriptError(n, _("at what price at most? write max=<gold coins a unit>, or max=0 for no limit"))
 
 
 def _prep_transfer(node: Node, rest: str, n: int):
@@ -887,26 +1077,35 @@ def _prep_walk(node: Node, rest: str, n: int):
     parts = _split(rest.replace(",", " "), n)
     if len(parts) != 2:
         raise ScriptError(n, _("write it as: walk x y"))
-    node.opts["cell"] = (int(_number(parts[0], n, "x")), int(_number(parts[1], n, "y")))
+    node.opts["cell"] = (int(_at_least_zero(parts[0], n, "x")), int(_at_least_zero(parts[1], n, "y")))
 
 
 def _prep_key(node: Node, rest: str, n: int):
     parts = _split(rest, n)
     if not parts:
         raise ScriptError(n, _("which key?"))
+    if not key_ok(parts[0]):
+        raise ScriptError(n, _("{key} isn't a key the game can press: use letters, digits, space, enter, esc, "
+                               "tab, f1 to f12, the arrows and the like, joined with + for a combination", key=parts[0]))
     node.opts["key"] = parts[0].lower()
-    node.opts["ms"] = int(_number(parts[1], n, "milliseconds")) if len(parts) > 1 else 60
+    node.opts["ms"] = int(_at_least_zero(parts[1], n, "milliseconds")) if len(parts) > 1 else 60
 
 
 def _prep_hold(node: Node, rest: str, n: int):
     parts = _split(rest, n)
     if len(parts) != 2:
         raise ScriptError(n, _("write it as: hold key seconds"))
-    node.opts["key"], node.opts["secs"] = parts[0].lower(), _number(parts[1], n, "seconds")
+    if not key_ok(parts[0]) or "+" in parts[0]:
+        raise ScriptError(n, _("{key} isn't a single key the game can hold: use a letter, a digit, space, enter, "
+                               "esc, tab, f1 to f12 or an arrow", key=parts[0]))
+    secs = _at_least_zero(parts[1], n, "seconds")
+    if secs > HOLD_MOST:
+        raise ScriptError(n, _("hold: seconds is from 0 to {most}, not {value}", most=int(HOLD_MOST), value=parts[1]))
+    node.opts["key"], node.opts["secs"] = parts[0].lower(), secs
 
 
 def _prep_wait(node: Node, rest: str, n: int):
-    node.opts["secs"] = _number(rest, n, "seconds")
+    node.opts["secs"] = _at_least_zero(rest, n, "seconds")
 
 
 def _farm_options(rest: str, n: int) -> tuple[dict[str, Any], str]:
@@ -930,7 +1129,7 @@ def _farm_options(rest: str, n: int) -> tuple[dict[str, Any], str]:
 
 
 def _farm_area(text: str, n: int) -> list[int]:
-    box = [int(_number(v, n, "area")) for v in text.split(",")]
+    box = [int(_at_least_zero(v, n, "area")) for v in text.split(",")]
     if len(box) != 4:
         raise ScriptError(n, _("area is four numbers: x1,y1,x2,y2"))
     return [min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])]
@@ -951,6 +1150,9 @@ def _farm_cells(text: str, n: int, size: int, what: str) -> list[list[int]]:
 
 
 def _farm_choices(opts: dict[str, Any], n: int):
+    for word in ("patrol", "elites"):
+        if word in opts:
+            opts[word] = str(opts[word]).strip().lower()      # random, Random: the same word
     if "points" in opts and "patrol" not in opts:
         opts["patrol"] = "points"         # points alone: go round them
     if opts.get("patrol", "random") not in ("random", "full", "quick", "short", "points"):
@@ -974,12 +1176,15 @@ def _prep_farm(node: Node, rest: str, n: int):
     if "map" in opts and str(opts["map"]).strip().lower() == BEST_MAP:
         opts["map"] = BEST_MAP            # chosen when the line runs, for the level then (best_map)
     elif "map" in opts:
-        opts["map"] = atlas.resolve(opts["map"])
+        named = str(opts["map"])
+        opts["map"] = atlas.resolve(named)
         if opts["map"] is None:
-            raise ScriptError(n, _("unknown map: {map}", map=rest))
-    for num in ("minutes", "kills"):
-        if num in opts:
-            opts[num] = _number(opts[num], n, num)
+            _shared_name(n, named)
+            raise ScriptError(n, _("unknown map: {map}", map=named))
+    if "minutes" in opts:
+        opts["minutes"] = _at_least_zero(opts["minutes"], n, "minutes")
+    if "kills" in opts:
+        opts["kills"] = _whole(opts["kills"], n, "kills")
     if "area" in opts:
         opts["area"] = _farm_area(opts["area"], n)
     if "points" in opts:
@@ -1065,6 +1270,9 @@ def _prep_keyboard_profile(node: Node, rest: str, n: int):
 
 PREPARE = {
     "login": _prep_login,
+    "restock": _prep_nothing, "sell_shards": _prep_nothing, "clean_bag": _prep_nothing,
+    "update_shard_prices": _prep_nothing, "store_items": _prep_nothing, "heal": _prep_nothing,
+    "hearthstone": _prep_nothing, "manage_team": _prep_nothing, "break": _prep_nothing, "on_stop": _prep_nothing,
     keyboard.COMMAND: _prep_keyboard_profile,
     "while": _prep_condition, "if": _prep_condition, "repeat": _prep_repeat, "set": _prep_set,
     "stop_when": _prep_stop_when, "end_at": _prep_end_at, "keep_drop": _prep_keep_drop, "keep_level": _prep_keep_level, "travel": _prep_travel, "go": _prep_go,
@@ -1076,12 +1284,32 @@ PREPARE = {
     "choose": _prep_choose, "walk": _prep_walk, "key": _prep_key, "hold": _prep_hold, "wait": _prep_wait,
     "farm": _prep_farm, "say": _prep_say, "chat": _prep_chat, "use": _prep_use, "wait_until": _prep_wait_until,
     "sound_watch": _prep_sound, "sound_mute": _prep_sound, "sound_wait": _prep_sound,
-}     # call, sub and stop take nothing to check
+}     # call, sub and stop take a name or a message, nothing more to check
 
 
 # ---------------------------------------------------------------- running
 class Runner:
     own_lists = False             # `triggers off`: the script does its own Before/After farming steps
+    main_run = False              # the run's own script (not a trigger list's step)
+    farmed_any = False            # a farm ran (or had run before the run was cut off)
+    refusal = ""                  # why the last farm refused wasn't farmed (FarmRefused)
+    refused_lines: frozenset[int] = frozenset()     # farm lines refused since a farm last ran
+    # Once the script's own lines are over (engine/resume.py, ON_STOP): why they ended (None while they
+    # run), whether the on_stop block that follows is done, whether this run is carrying on from inside
+    # it (then none of the own lines run again), and who is told as each of its lines begins (the run's
+    # place is kept then, not at the next tick). Class attributes: a stand-in or a bare Runner has them.
+    ending: dict[str, Any] | None = None
+    ending_done = False
+    carrying_ending = False
+    on_place: Callable[[], None] | None = None
+    reached = 0                   # the top-level line the script's own lines are on (or were, when they ended)
+    # Has on_stop's first top-level line got past its check (the game was still there as on_stop began)?
+    # A game found lost at that very check is what the script's Stop was a symptom of (Run._body_place_back).
+    ending_begun = False
+    # Did this script take the game's mute list (sound_mute, while no script held it)? Then its end puts the
+    # Sound Silencer's saved list back (_give_mute_back). A script run inside one that already holds the
+    # list shares that hold and leaves it to the one that began it. Class attribute: a bare Runner has it.
+    began_mute = False
 
     def __init__(self, bot: Bot, text: str):
         self.bot = bot
@@ -1111,10 +1339,15 @@ class Runner:
         snap_map = b.a.json("mem map")
         hp, top = me.get("hp", 0), me.get("maxhp", 0) or 1
         reading = b.mp_now(me, clock_for(b).time())
-        mp, maxmp = reading if reading else (sheet.get("mp", -1), sheet.get("maxmp", -1))
+        if reading:
+            mp, maxmp = reading
+        elif sheet.get("age", 999) < SHEET_FRESH:
+            mp, maxmp = sheet.get("mp", -1), sheet.get("maxmp", -1)
+        else:
+            mp, maxmp = -1, sheet.get("maxmp", -1)      # an old sheet's MP says nothing of now
         names: dict[str, Any] = dict(self.vars)
         names.update(hp=hp, maxhp=top, hp_pct=round(100.0 * hp / top, 1), mp=mp, maxmp=maxmp,
-                     mp_pct=round(100.0 * mp / maxmp, 1) if maxmp > 0 else -1, level=sheet.get("level", -1),
+                     mp_pct=round(100.0 * mp / maxmp, 1) if maxmp > 0 and mp >= 0 else -1, level=sheet.get("level", -1),
                      map=snap_map.get("id"), map_name=snap_map.get("name"), x=me["x"], y=me["y"],
                      kills=b.kills + self.kills_before, minutes=round(b.minutes() + self.minutes_before, 2),
                      clock=time.strftime("%H:%M"))
@@ -1195,30 +1428,44 @@ class Runner:
             v = v.get() if isinstance(v, _Lazy) else v
             _check_value(v, line)
             return v
-        except KeyError as e:
+        except _Unset as e:
             raise Stopped(_("line {n}: {name} has no value yet (set it first)", n=line, name=e.args[0]))
+        except KeyError as e:         # a function met an answer of the game without what it reads
+            raise Stopped(_("line {n}: the game's answer has no {name}", n=line, name=e.args[0]))
         except (TypeError, OverflowError, ZeroDivisionError, ValueError) as e:
             raise Stopped(_("line {n}: {err}", n=line, err=e))
 
     # ------------------------------------------------------------ the run's place
     def resume_from(self, row: dict[str, Any]) -> None:
-        """Carry on an interrupted run (engine/resume.py): its place, its values, its minutes and kills."""
-        path: list[Any] = row.get("path") or []
+        """Carry on an interrupted run (engine/resume.py): its place, its values, its minutes and kills.
+        A row saved once the script's own lines were over carries on inside on_stop: none of those
+        lines runs again (run), whatever the row's own "path" says."""
+        cause = resume.on_stop_cause(row)
+        path: list[Any] = cause["path"] if cause is not None else row.get("path") or []
         self.ahead = [dict(f) for f in path if jsonio.is_object(f)]
         saved: dict[str, Any] = row.get("vars") or {}
         self.vars.update({k: v for k, v in saved.items() if isinstance(v, (int, float, str, bool))})
         self.minutes_before = float(row.get("minutes") or 0.0)
         self.kills_before = int(row.get("kills") or 0)
+        if cause is not None:
+            self.ending, self.carrying_ending = cause, True
 
     def position(self) -> dict[str, Any] | None:
         """Where the run is now, to save (engine/resume.py); None when it can't be told (the blocks
-        are being left, or another thread changed a frame while it was read: the next save will do)."""
-        if self.unwinding or not self.trail:
+        are being left, or another thread changed a frame while it was read: the next save will do).
+        Once the script's own lines are over the place is in on_stop (resume.ON_STOP says why they
+        ended); its "path" then says that those lines are all done, for a version that doesn't know the
+        key. Between the end of the lines and the first line of on_stop there is none to tell.
+        It runs on the thread that keeps the place now and then, while the script's own thread goes on:
+        the cause is read once, so a row built from the lines' frames is never marked as one from on_stop."""
+        ending = self.ending
+        past = ending is not None and self.ending_done           # on_stop is done too: the way to the end place is left
+        if self.unwinding or not (self.trail or past):
             return None
         b = self.bot
         now = clock_for(b).time()
         try:
-            frames: list[dict[str, Any]] = []
+            frames: list[dict[str, Any]] = [{"i": len(self.on_stop)}] if past and not self.trail else []
             for f in list(self.trail):
                 g = {k: v for k, v in list(f.items()) if not k.startswith("_")}
                 if "_farm_at" in f:
@@ -1228,8 +1475,21 @@ class Runner:
         except (RuntimeError, KeyError, TypeError, ValueError):
             return None
         values = {k: v for k, v in list(self.vars.items()) if isinstance(v, (int, float, str, bool))}
-        return {"path": frames, "vars": values, "minutes": round(b.minutes() + self.minutes_before, 2),
-                "kills": b.kills + self.kills_before}
+        row: dict[str, Any] = {"path": frames, "vars": values, "minutes": round(b.minutes() + self.minutes_before, 2),
+                               "kills": b.kills + self.kills_before}
+        if ending is not None:
+            row["path"] = [{"i": len(self.main)}]
+            # (a farm line of on_stop itself makes it a run that farmed, whatever it had done before)
+            row[resume.ON_STOP] = dict(ending, path=frames,
+                                       farmed=ending.get("farmed") is True or bool(getattr(b, "farmed", False)))
+        return row
+
+    def phase(self) -> tuple[bool, bool]:
+        """How far the script has come: (its own lines are over, on_stop is done too). It only moves
+        forward, and the run keeps its place itself at each step (the first line of on_stop, on_stop's
+        end), so a place read while it moved is one the next save replaces (Run.save_place)."""
+        ending = self.ending
+        return ending is not None, ending is not None and self.ending_done
 
     def _arrive(self, node: Node) -> dict[str, Any] | None:
         """The saved frame of this line when the run is carrying on into it (once), else None."""
@@ -1241,29 +1501,166 @@ class Runner:
 
     def run(self) -> None:
         try:
+            if self.carrying_ending:
+                self._finish_again()        # (it replays the lines that set the mute, so it puts it back too)
+            else:
+                self._run_lines()
+        finally:
+            self._give_mute_back()
+
+    def _give_mute_back(self) -> None:
+        """The end of a script that took the game's mute list (sound_mute): the Sound Silencer's saved list goes
+        back, however the script ended (finished, a stop rule, Stop, an error, a lost connection) and after its
+        on_stop - the script is master of the list while it runs, and no longer. A script used as a Before or
+        After farming step is a script like any other: its list goes back when the step ends, not at the end of
+        the run. One that never muted does nothing, nor does one that shares the hold of a script it was run
+        inside (began_mute is off): that one gives the list back when it ends."""
+        if not self.began_mute:
+            return
+        self.began_mute = False
+        b = self.bot
+        link = getattr(b, "a", None)
+        if link is None:
+            return
+        stop = getattr(b, "stop_event", None)
+        silencer.give_back(link, b.log, quick=stop is not None and stop.is_set())
+
+    def _run_lines(self) -> None:
+        try:
             self.block(self.main)
+            if self.main_run and self.refusal and not self.farmed_any:
+                self.reached = len(self.main)              # (every line ran: a cut in on_stop reads them all)
+                raise self._refused_stop(self.refusal)     # nothing at all could be farmed
             self.bot.log(_("script finished"))
         except _End as e:
+            self._lines_over(None, self.reached)
             self.bot.log(str(e) or _("script stopped itself"))
         except (GameLost, WrongCharacter):
             raise                 # no on_stop: the game is gone, or another character is in it
         except Stopped as e:
-            if self.bot.stop_event.is_set():
-                raise
+            if self.bot.stop_event.is_set() or getattr(e, "stuck_in_zone", False):
+                raise                 # (stuck in a danger zone: no on_stop walks the character about)
+            self._lines_over(e, self.reached)
             self.bot.log(_("STOPPED: {why}", why=e))
             self.finish()
             raise
+        else:
+            self._lines_over(None, len(self.main))
         self.finish()
 
-    def finish(self) -> None:
-        if not self.on_stop:
-            return
-        self.bot.log(_("running on_stop"))
-        self.bot.watches = []
+    def _lines_over(self, stop: Stopped | None, upto: int) -> None:
+        """The script's own lines are over - they ended (stop: None), or this Stopped ended them, the line
+        `upto` being the one they were on: a cut from here on is a cut in on_stop or after it, which
+        carries on there (resume.ON_STOP), never in the lines."""
+        cause: dict[str, Any] = {"why": "end" if stop is None else "stopped",
+                                 "farmed": bool(getattr(self.bot, "farmed", False)), "upto": upto}
+        if stop is not None:
+            words = str(stop)[:resume.MESSAGE_MOST]
+            if words:
+                cause["message"] = words
+            for flag in resume.STOP_FLAGS:
+                if getattr(stop, flag, False) is True:
+                    cause[flag] = True
+            end: Any = getattr(stop, "chain_end", "")
+            if isinstance(end, str) and end:
+                cause["chain_end"] = end
+            # ended on purpose - a rule, the day's stop, a player's call - not on trouble that may be a
+            # sign of a game gone bad (a dead server, a frozen game): see Run._body_place_back
+            if isinstance(stop, DayOver) or cause.get("plan_rule") or cause.get("stay") or cause.get("asked") or end:
+                cause[resume.ON_PURPOSE] = True
+        self.ending = cause
+
+    @staticmethod
+    def _stop_again(cause: dict[str, Any]) -> Stopped:
+        """The Stopped that ended the script's lines, made again from a row (its class is not kept: the end of a
+        run only reads its words and flags)."""
+        again = Stopped(cause.get("message") or _("script stopped itself"), final=cause.get("final") is True)
+        for flag in ("stay", "asked", "plan_rule"):
+            if cause.get(flag) is True:
+                setattr(again, flag, True)
+        end = cause.get("chain_end")
+        if isinstance(end, str) and end:
+            again.chain_end = end
+        return again
+
+    def _finish_again(self) -> None:
+        """Carrying on a run cut off once the script's own lines were over: they don't run again. What sets
+        how the run ends (stop_when, end_at, keep_drop... on the lines they had reached) is read again, as
+        for any run carried on; then what is left of on_stop, and the end the lines had. A line of the
+        script inside a block they had left stays unread, as it is when they end by themselves. One that
+        fails now (the game just opened again) is said and left, not the end of the cleaning up."""
+        cause: dict[str, Any] = self.ending or {}
+        upto = cause.get("upto")
+        lines = self.main if not isinstance(upto, int) else self.main[:upto]
         try:
-            self.block(self.on_stop)
-        except (_End, _Break):
-            pass
+            for node in lines:
+                if node.kind in resume.KEPT:
+                    self._line(node)
+        except (GameLost, GameBroken, WrongCharacter):
+            raise
+        except Stopped as e:
+            if self.bot.stop_event.is_set():
+                raise
+            self.bot.log(_("STOPPED: {why}", why=e))
+        self.finish()
+        if cause.get("why") == "stopped":
+            raise self._stop_again(cause)
+
+    def finish(self) -> None:
+        """on_stop, after the script's own lines; then its place says that it is done (_on_stop_over)."""
+        if not self.on_stop:
+            self._on_stop_over()
+            return
+        if not self._resumed_past_on_stop():
+            self.bot.log(_("running on_stop"))
+        self.bot.watches = []
+        # its lines run past the daily stop; put back after them: this may be a Before farming step's
+        # script, and farming comes after it
+        pending, self.bot.day_pending = self.bot.day_pending, False
+        # The daily stop is there to stop the farming, and cuts no sale or tidying that has begun (as in
+        # Bot.finish): on_stop that doesn't farm a public map goes on to its end, whenever the stop falls
+        held = bool(getattr(self.bot, "daily_done", False))
+        quiet = not self._on_stop_farms()
+        if quiet:
+            self.bot.daily_done = True
+        try:
+            try:
+                self.block(self.on_stop)
+            except (_End, _Break):
+                pass
+            self._on_stop_over()
+        finally:
+            self.bot.day_pending = self.bot.day_pending or pending
+            if quiet:
+                # Back as it was, whether the stop time fell meanwhile or not: a stop that is due still ends what
+                # comes after at its next check (a Before farming step's script is not the end of the run:
+                # the farming that follows is held to the stop). The end of a run spends it itself
+                # (Run.guard, Bot.finish).
+                self.bot.daily_done = held
+
+    def _on_stop_farms(self) -> bool:
+        """Does on_stop, or a sub it calls, farm a public map? Then the daily stop still cuts it."""
+        return triggers.farms_public(triggers.called_from(self.on_stop, self.subs))
+
+    def _resumed_past_on_stop(self) -> bool:
+        """Carrying on from a row saved after on_stop's last line: nothing of it is left to run."""
+        if not self.carrying_ending or not self.ahead:
+            return False
+        last = self.ahead[0].get("i")
+        return isinstance(last, int) and last >= len(self.on_stop)
+
+    def _on_stop_over(self) -> None:
+        """on_stop is done: the place kept says so, so a cut on the way to the end place or in the After
+        list carries on there, not in its last line again."""
+        self.unwinding = False        # (`stop` inside on_stop left its blocks by an exception that is dealt with)
+        self.ending_done = True
+        self._place()
+
+    def _place(self) -> None:
+        """Tell the run to keep its place now (the hook of Run.save_place, when it has set one)."""
+        hook = self.on_place
+        if hook is not None:
+            hook()
 
     def block(self, nodes: list[Node]) -> None:
         saved = self.ahead.pop(0) if self.ahead else None
@@ -1272,26 +1669,40 @@ class Runner:
         self.trail.append(frame)
         try:
             for i, node in enumerate(nodes):
+                if nodes is self.main:
+                    self.reached = i
                 if i < start:
                     if node.kind in resume.KEPT:
                         self._line(node)    # carrying on: what sets how the run ends still counts
                     continue
                 frame.clear()
                 frame["i"] = i
+                arrives = False
                 if saved is not None and i == start:
+                    arrives = True
                     self.arriving = (node, saved)
                     if node.kind not in resume.OPENS:
                         self.ahead.clear()    # nothing deeper to reach
                 self.unwinding = False
-                self._line(node)
+                self._line(node, begins=not arrives)
         except BaseException:
             self.unwinding = True     # the place to keep is the last one saved, not this
             raise
         finally:
             self.trail.pop()
 
-    def _line(self, node: Node) -> None:
+    def _line(self, node: Node, begins: bool = False) -> None:
+        """One line. begins: a line of the script that is about to begin, not one read again on the way to
+        the saved place. Once the script's own lines are over a top-level line of on_stop is kept in the
+        run's place as it begins (not at the next tick): a cut then runs again that line only. The line
+        carried on into is not: the place it was saved with is in the row, and a first save would lose
+        the progress of a farm or a loop."""
+        if begins and self.ending is not None and len(self.trail) == 1:
+            self._place()
+        self.bot.day_gate()
         self.bot.check()
+        if self.ending is not None and len(self.trail) == 1:
+            self.ending_begun = True
         deaths = 0
         while True:
             try:
@@ -1319,6 +1730,8 @@ class Runner:
         sub and on_stop blocks are kept aside when the script is read)."""
         do = getattr(self, "_do_" + node.kind, None)
         if do is not None:
+            if node.kind not in MOVE_NOBODY and not (node.kind == "survey" and node.opts.get("scope") == "here"):
+                poisonmap.left_the_start(self.bot)    # (`survey here` means where we stand from now)
             job = self._holds(node)
             if job:
                 restarts.hold(self.bot, _(job))      # (the Tools menu's jobs wait in activities.run)
@@ -1425,10 +1838,17 @@ class Runner:
             raise Stopped(str(error)) from error
 
     def _do_sound_mute(self, node: Node, b: Bot, o: dict[str, Any]):
-        try:
-            sounds.mute(b.a, o["ids"])
-        except AgentError as error:
-            raise Stopped(str(error)) from error
+        pid = getattr(b.a, "pid", None)
+        with silencer.game_turn(pid):
+            # the script that begins the hold gives the list back at its end (a second sound_mute of its own finds
+            # the game held and leaves it so); a script run inside one that holds it shares that hold
+            if not silencer.script_holds(pid):
+                self.began_mute = True
+            silencer.script_takes(pid)      # before the send: one that fails half way is put back too
+            try:
+                sounds.mute(b.a, o["ids"])
+            except AgentError as error:
+                raise Stopped(str(error)) from error
 
     def _do_sound_wait(self, node: Node, b: Bot, o: dict[str, Any]):
         self.vars.update(sound_received=False, sound_id=0, sound_x=0.0, sound_y=0.0,
@@ -1507,8 +1927,15 @@ class Runner:
     def _do_activity(self, node: Node, b: Bot, o: dict[str, Any]):
         activities.run(b, node.kind, o.get("check", False), o)
 
-    _do_gem_maker = _do_gem_breaker = _do_potion_maker = _do_craft_equipment = _do_enhance = _do_chores = _do_gather = _do_lose_xp = _do_activity
+    _do_gem_maker = _do_gem_breaker = _do_potion_maker = _do_craft_equipment = _do_enhance = _do_chores = _do_gather = _do_activity
     _do_dungeon = _do_sell_collection = _do_buy_collection = _do_bounties = _do_construction_scan = _do_activity
+
+    def _do_lose_xp(self, node: Node, b: Bot, o: dict[str, Any]):
+        frame = self.trail[-1]               # this line's place: saved with the run's (resume.py)
+        saved = self._arrive(node)
+        if saved is not None and "xp_goal" in saved:
+            frame["xp_goal"] = saved["xp_goal"]
+        activities.run(b, node.kind, o.get("check", False), {**o, "place": frame})
 
     def _do_triggers(self, node: Node, b: Bot, o: dict[str, Any]):
         pass                      # read when the script is (own_lists): nothing to do as it runs
@@ -1534,21 +1961,33 @@ class Runner:
     def _do_keyboard_profile(self, node: Node, b: Bot, o: dict[str, Any]):
         keyboard.apply(b, o["name"])
 
+    def _nothing_to_move(self, node: Node, b: Bot, o: dict[str, Any]) -> bool:
+        """A count of 0 (buy 0 ..., sell ... 0) moves nothing: said, and no walk to a shop that
+        would end by typing 0 in its quantity box. No count (all) is not 0."""
+        if o["count"] == 0:
+            b.log(_("line {n}: {cmd} {item}: the count is 0, nothing to do", n=node.line, cmd=node.kind, item=o["item"]))
+            return True
+        return False
+
     def _do_buy(self, node: Node, b: Bot, o: dict[str, Any]):
-        town.buy(b, o["item"], o["count"])
+        if not self._nothing_to_move(node, b, o):
+            town.buy(b, o["item"], o["count"])
 
     def _do_withdraw(self, node: Node, b: Bot, o: dict[str, Any]):
-        town.withdraw(b, o["item"], o["count"])
+        if not self._nothing_to_move(node, b, o):
+            town.withdraw(b, o["item"], o["count"])
 
     def _do_sell(self, node: Node, b: Bot, o: dict[str, Any]):
-        town.sell(b, o["item"], o["count"])
+        if not self._nothing_to_move(node, b, o):
+            town.sell(b, o["item"], o["count"])
 
     def _do_deposit(self, node: Node, b: Bot, o: dict[str, Any]):
-        town.deposit(b, o["item"], o["count"])
+        if not self._nothing_to_move(node, b, o):
+            town.deposit(b, o["item"], o["count"])
 
     def _do_choose(self, node: Node, b: Bot, o: dict[str, Any]):
         if b.choose(o["pattern"]) is None:
-            raise Stopped(_("no menu entry like \"{want}\"", want=o["pattern"]))
+            raise Stopped(_("no menu entry like \"{want}\"", want=menus.readable(o["pattern"])))
 
     def _do_walk(self, node: Node, b: Bot, o: dict[str, Any]):
         b.walk_to(o["cell"])
@@ -1606,6 +2045,7 @@ class Runner:
 
     def _do_use(self, node: Node, b: Bot, o: dict[str, Any]):
         """An item from the bag; `used` says whether it went."""
+        # stone: asked - the script names the item it uses, a stone too: no stones box
         ok = bool(b.use_item(o["item"]))
         self.vars["used"] = ok
         if not ok:
@@ -1632,6 +2072,7 @@ class Runner:
         b.drink("hp", name, key)
 
     def _do_hearthstone(self, node: Node, b: Bot, o: dict[str, Any]):
+        # stone: asked - the script says `hearthstone`: no stones box
         b.go_home()
 
     def _do_manage_team(self, node: Node, b: Bot, o: dict[str, Any]):
@@ -1655,6 +2096,7 @@ class Runner:
         minutes, kills = float(o.get("minutes", 0) or 0), int(o.get("kills", 0) or 0)
         if (minutes and done_minutes >= minutes) or (kills and done_kills >= kills):
             b.log(_("not farming {map}: the interrupted run had already done it", map=atlas.label(mid)))
+            self._farm_ran()
             return
         if until is not None and self.value(until, node.line):
             # Already done: no trip to it. A plan's spot whose share of the drop time is used up
@@ -1662,7 +2104,9 @@ class Runner:
             self.skipped_farms += 1
             b.log(_("not farming {map}: {cond} is already true", map=atlas.label(mid), cond=o.get("until_text", "")))
             if self.skipped_farms >= SKIPPED_MOST:
-                raise Stopped(_("every farm of the script is already done - stopping"))
+                done = Stopped(_("every farm of the script is already done - stopping"))
+                done.plan_rule = True       # the plan simply has nothing left: no trouble
+                raise done
             return
         self.skipped_farms = 0
         if saved:
@@ -1670,23 +2114,59 @@ class Runner:
                     map=atlas.label(mid), minutes=int(done_minutes), kills=done_kills))
         frame = self.trail[-1]
         frame.update(_farm_at=clock_for(b).time(), _farm_kills=b.kills, _farm_m0=done_minutes, _farm_k0=done_kills)
-        b.farm(mid, area=o.get("area"), minutes=minutes - done_minutes if minutes else 0,
-               kills=kills - done_kills if kills else 0,
-               only=o.get("only", ""), skip=o.get("skip", ""), patrol=o.get("patrol", "random"),
-               avoid_elites=o.get("elites") == "avoid",
-               until=(lambda: bool(self.value(until, node.line))) if until is not None else None,
-               nogo=o.get("nogo") or (), points=o.get("points") or ())
+        try:
+            b.farm(mid, area=o.get("area"), minutes=minutes - done_minutes if minutes else 0,
+                   kills=kills - done_kills if kills else 0,
+                   only=o.get("only", ""), skip=o.get("skip", ""), patrol=o.get("patrol", "random"),
+                   avoid_elites=o.get("elites") == "avoid",
+                   until=(lambda: bool(self.value(until, node.line))) if until is not None else None,
+                   nogo=o.get("nogo") or (), points=o.get("points") or ())
+        except FarmRefused as e:
+            self._refusal(node.line, e)
+            return
+        self._farm_ran()
+
+    def _farm_ran(self) -> None:
+        self.farmed_any, self.refused_lines = True, frozenset()
+
+    def _refusal(self, line: int, e: FarmRefused) -> None:
+        """A farm refused: passed over when it never got onto its map (the script goes on), else farmed
+        as far as it went."""
+        if not e.went_in:
+            self._farm_refused(line, str(e))
+            return
+        self.bot.log(str(e))
+        self._farm_ran()
+
+    def _farm_refused(self, line: int, why: str) -> None:
+        """A farm refused (a map poisoned all over, nothing protecting us). Refused again with
+        nothing farmed in between: a repeat would go round for ever, the run ends."""
+        if line in self.refused_lines:
+            raise self._refused_stop(why)
+        self.refused_lines = self.refused_lines | {line}
+        self.refusal = why
+
+    def _refused_stop(self, why: str) -> Stopped:
+        """The end of a run that has nothing left to farm, for the refusal's reason. Something was
+        farmed: the plan's own end. Nothing was: where it stands, a chain counting the row as failed."""
+        stop = Stopped(why)
+        if self.farmed_any:
+            stop.plan_rule = True
+            return stop
+        stop.stay = True
+        stop.chain_end = "refused"
+        return stop
 
 
 def best_map(b: Bot) -> int:
     """`farm map=best`: the first of atlas.maps_for_level for the character's level as the sheet
-    says now - an ordinary field before a dungeon or any other kind, the highest fitting monsters
-    first. Stopped (said) when the level isn't known or no map fits it."""
+    says now - an ordinary field (a dungeon or any other kind can't be walked to), the highest
+    fitting monsters first. Stopped (said) when the level isn't known or no field fits it."""
     sheet = b.refresh_sheet() or {}
     level = sheet.get("level")
     if not isinstance(level, int) or level <= 0:
         raise Stopped(_("can't choose the best map: the character's level isn't known yet"), final=True)
-    fits = atlas.maps_for_level(level)
+    fits = atlas.maps_for_level(level, fields_only=True)
     if not fits:
         raise Stopped(_("no farming map fits level {level}", level=level), final=True)
     mid, name = fits[0][0], fits[0][1]
@@ -1710,12 +2190,17 @@ class _Lazy:
 
     def __init__(self, fn: Callable[[], int]) -> None:
         self.fn = fn
+        self.read: list[int] = []
 
     def get(self) -> int:
-        return self.fn()
+        """The value, read from the game the first time only: `monsters > 0 and monsters < 5` is
+        one moment of the game, not two (names() makes new ones for each evaluation)."""
+        if not self.read:
+            self.read.append(self.fn())
+        return self.read[0]
 
     def _v(self) -> int:
-        return self.fn()
+        return self.get()
 
     def __lt__(self, o: float) -> bool: return self._v() < o
     def __le__(self, o: float) -> bool: return self._v() <= o

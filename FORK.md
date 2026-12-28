@@ -85,18 +85,22 @@ Each is held by a test in `tests/test_fork.py`.
 | Update check every 6 hours while open | `unclefarmer/gui/mainparts/updates.py`, `first_run` in `editing.py` |
 | A message from Ernesto, shown once (`message.txt` beside the web page; `message_seen` in settings.json) | new file `unclefarmer/message.py`; `check_message` in `unclefarmer/gui/mainparts/updates.py` |
 | Control by other programs (MCP) | new files `unclefarmer/control.py`, `unclefarmer/mcpserver.py`, `unclefarmer/gui/remote.py`; hooks listed below |
+| Control by AI agents over the network (http, OAuth) | new files `unclefarmer/webserver.py`, `unclefarmer/webauth.py`, `tests/test_web_mcp.py`; `web_group` in `unclefarmer/gui/setup.py` |
 | Web page | `site/mistbot/index.html` (www.kurnal.tech/mistbot/) |
 | A gap between two casts of a Priest's Recover (`recover_every`) | new file `unclefarmer/engine/healgap.py`; hooks listed below |
 
 The MCP feature touches upstream's files only at these points, each a few lines:
 
 - `unclefarmer/__main__.py`: `--mcp` starts `mcpserver.main()`.
-- `unclefarmer/settings.py`: `mcp_control` and `mcp_raw_agent` in `APP_DEFAULTS` and `AppSettings`.
+- `unclefarmer/settings.py`: `mcp_control`, `mcp_raw_agent`, `mcp_web`, `mcp_web_url` and `mcp_web_port` in `APP_DEFAULTS` and `AppSettings`.
 - `unclefarmer/gui/main.py`: `self.events`, `self.event_lock`, `self.event_seq`, `self.remote`, and
   `remote.stop()` in `on_close`.
 - `unclefarmer/gui/mainparts/logpane.py`: `_append` numbers each log line into `self.events`.
 - `unclefarmer/gui/mainparts/runs.py`: `errand_on(pid, ...)`, which `run_errand` now calls.
-- `unclefarmer/gui/mainparts/editing.py`: `first_run` starts `self.remote`.
+- `unclefarmer/gui/mainparts/editing.py`: `first_run` starts `self.remote`; `open_setup` calls
+  `refresh_web` when a network setting changed.
+- `unclefarmer/gui/mainparts/lostitems.py`: `lost_disable`, `lost_after_delete` without its box.
+- `unclefarmer/report.py`: `mask` hides the web address.
 - `unclefarmer/gui/mainparts/base.py`: the declarations of the above.
 - `unclefarmer/gui/setup.py`: the Control tab.
 
@@ -108,6 +112,9 @@ The Recover gap touches upstream's files at these points:
 - `unclefarmer/settings.py`: `recover_every` in `PROFILE_DEFAULTS` and `Profile`.
 - `unclefarmer/engine/combat.py`: `SkillBook._cooldown` returns `healgap.cooldown(...)`.
 - `unclefarmer/gui/profile.py`: the field on Advanced's Low HP page, and its save.
+
+A new tool or setting that reaches files or programs of the computer, the microphone, or lets another
+player command the bot also goes in `control.WEB_REFUSED` or `WEB_SETTINGS_REFUSED`.
 
 A new tool goes in `control.TOOLS` with a `t_<name>` method in `gui/remote.py`. It calls the
 window's or the engine's own functions, so upstream's changes to those reach it without a merge.

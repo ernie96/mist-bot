@@ -50,6 +50,9 @@ class Farm(FarmingMixin):
 
     spawns = False          # what spawns_at answers (static on the real Bot); a test patches it
 
+    def day_gate(self) -> None:
+        pass                            # no daily stop passed over
+
     def __init__(self, profile: dict[str, Any] | None=None, modes: dict[str, int] | dict[str, Any] | None=None) -> None:
         self.link = Link(modes)
         self.a = self.link
@@ -67,7 +70,7 @@ class Farm(FarmingMixin):
         self.travel_error: Exception | None = None
         self.map = 1
         self.sn: dict[str, Any] = {"map": {"id": 1}, "self": {"id": 1, "x": 5, "y": 5}}
-        self.bag_start: dict[str, int] | None = {}
+        self.bag_start: dict[int | str, int] | None = {}
         self.farm_filter: FarmFilter | None = UNSET
         self.timing = None
         self.timing_reports: list[bool] = []
@@ -247,10 +250,19 @@ def run_loop(bot: Farm, passes: int=1, map_id: int=1, area: Sequence[float] | No
 
 
 # ================================================================== set_modes
-def test_set_modes_off_does_nothing() -> None:
-    b = Farm(profile={"set_modes": False})
+def test_set_modes_off_leaves_the_pk_mode_alone() -> None:
+    b = Farm(profile={"set_modes": False, "pk_mode": 1, "target_mode": 2}, modes={"pk": 0, "target": 2})
     b.set_modes()
     assert b.keys == []
+
+
+def test_set_modes_off_still_puts_the_target_keys_back_on_enemies() -> None:
+    # "PK mode: Leave as it is" is about the PK mode: after a talk with an NPC the target keys must pick enemies
+    b = Farm(profile={"set_modes": False, "pk_mode": 1, "target_mode": 2}, modes={"pk": 0, "target": 3})
+    b.map_keys = {"v": ("target", 2)}
+    b.set_modes()
+    assert b.keys == ["v"]
+    assert "mode set: enemies" in b.lines
 
 
 def test_set_modes_link_error_is_reported() -> None:
@@ -489,22 +501,22 @@ def test_farm_counts_the_bag_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     labels(monkeypatch)
     monkeypatch.setattr(farming.atlas, "monster_area", stand_in(farming.atlas.monster_area, lambda mid: [0, 0, 1, 1]))
     monkeypatch.setattr(farming.atlas, "zones", stand_in(farming.atlas.zones, lambda mid, kinds=("monster", "elite", "boss"): []))
-    monkeypatch.setattr(town, "counts", stand_in(town.counts, lambda b: {"sold": 1}))
+    monkeypatch.setattr(town, "start_bag", stand_in(town.start_bag, lambda b: {101: 1}))
     b = Farm()
     del b.bag_start
     farm_capture(b, map_id=1)
-    assert b.bag_start == {"sold": 1}
+    assert b.bag_start == {101: 1}
 
 
 def test_farm_keeps_the_bag_count_it_already_made(monkeypatch: pytest.MonkeyPatch) -> None:
     labels(monkeypatch)
     monkeypatch.setattr(farming.atlas, "monster_area", stand_in(farming.atlas.monster_area, lambda mid: [0, 0, 1, 1]))
     monkeypatch.setattr(farming.atlas, "zones", stand_in(farming.atlas.zones, lambda mid, kinds=("monster", "elite", "boss"): []))
-    monkeypatch.setattr(town, "counts", stand_in(town.counts, lambda b: pytest.fail("counts should not run again")))
+    monkeypatch.setattr(town, "start_bag", failing("the start should not be read again"))
     b = Farm()
-    b.bag_start = {"kept": 1}
+    b.bag_start = {101: 1}
     farm_capture(b, map_id=1)
-    assert b.bag_start == {"kept": 1}
+    assert b.bag_start == {101: 1}
 
 
 # ================================================================= _farm_loop
@@ -969,6 +981,74 @@ def test_finish_unknown_kind_goes_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert any("going home with the hearthstone" in line for line in b.lines)
 
 
+def test_a_safe_ending_chosen_in_the_plan_ignores_the_box_of_the_advanced_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    labels(monkeypatch)
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
+    zone_stub(monkeypatch)
+    b = Farm(profile={"end_safe": False})
+    b.end_place = ("safe",)
+    b.hearthstone = True
+    b.finish()
+    assert b.go_home_calls == [1]
+
+
+def test_a_fallback_to_the_safe_map_stays_when_the_box_is_unticked_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    labels(monkeypatch)
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
+    zone_stub(monkeypatch)
+    b = Farm(profile={"end_safe": False})
+    b.start_place = None                        # where the run started wasn't read
+    b.hearthstone = True
+    b.finish()
+    assert b.go_home_calls == [] and b.travels == []
+    assert any("staying here" in line for line in b.lines)
+
+
+# ---- the stones box ("Use teleport stones and the hearthstone from the bag in routes and when stuck") and the
+# ---- ends that name the hearthstone: what the player asks for by name needs no box
+def test_an_end_on_the_hearthstone_needs_no_stones_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    labels(monkeypatch)
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
+    b = Farm(profile={"use_travel_items": False})           # (written out: the box is unticked)
+    b.end_place = ("hearthstone",)
+    b.hearthstone = True
+    b.leave_monsters = lambda: b.leave_calls.append(True)
+    b.finish()
+    assert b.go_home_calls == [1] and b.leave_calls == []
+
+
+def test_the_end_run_with_the_hearthstone_box_decides_a_safe_ending_not_the_stones_box(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pinned as it is: the player's own box "To end on a map without monsters, go home with the hearthstone first" (ticked unless changed) is what
+    sends a "safe" ending home with the stone, the stones box unticked or not."""
+    labels(monkeypatch)
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
+    zone_stub(monkeypatch)
+    for ends_with in (True, False):
+        b = Farm(profile={"use_travel_items": False, "end_with_hearthstone": ends_with})
+        b.end_place = ("safe",)
+        b.hearthstone = True
+        b.leave_monsters = lambda b=b: b.leave_calls.append(True)       # type: ignore[misc]
+        b.finish()
+        assert b.go_home_calls == ([1] if ends_with else []) and b.leave_calls == ([] if ends_with else [True])
+
+
+def test_a_fallback_ending_goes_home_with_the_stone_whatever_the_stones_box_says(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pinned as it is: a start that was not read falls back on the nearest map without monsters, and
+    "To end on a map without monsters, go home with the hearthstone first" (ticked unless changed) takes the
+    stone for it, the stones box unticked or not and the run's stop whatever it was, a stuck walk the stones box
+    kept from the stone included (tests/test_stone_stop.py)."""
+    labels(monkeypatch)
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
+    zone_stub(monkeypatch)
+    b = Farm(profile={"use_travel_items": False})
+    b.start_place = None
+    b.hearthstone = True
+    b.finish()
+    assert b.go_home_calls == [1]
+
+
 def test_finish_reraises_a_respawn(monkeypatch: pytest.MonkeyPatch) -> None:
     labels(monkeypatch)
     monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
@@ -1232,6 +1312,20 @@ def test_level_stop_ends_the_run_under_the_goal() -> None:
     assert finished == [True]
     assert any("the next level needs only 99999 experience - going somewhere safe and stopping" in line
                for line in b.spoken)
+
+
+def test_the_level_stop_is_the_plan_s_own_end_not_a_safety_stop() -> None:
+    # a character chain does such a row again later (the chain reads the drop time left), it isn't marked
+    # as stopped for trouble (deaths, potions, gear)
+    b = Farm(profile={"stop_before_level": True, "level_keep_xp": 100000})
+    b.finish = lambda: None
+    with pytest.raises(Stopped) as e:
+        b.level_check({"xp_needed": 99999})
+    assert e.value.plan_rule is True
+    b.refresh_sheet = lambda force=False: {"xp_needed": 99999}
+    with pytest.raises(Stopped) as before:
+        b.level_before_start()
+    assert before.value.plan_rule is True and before.value.chain_end == "done"
 
 
 def test_level_stop_does_nothing_at_the_top_level_or_without_a_reading() -> None:

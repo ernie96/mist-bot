@@ -27,7 +27,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Collection, Generator, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from . import filelock, jsonio as json, knowledge, paths
@@ -44,6 +44,8 @@ Hit = dict[str, Any]          # one recorded hit: damage, kind, skill, target
 
 RESULTS = os.path.join(paths.APP, "results")
 UPDATE_EVERY = 20.0          # seconds between bag readings while running
+CHECKPOINT_EVERY = 120.0     # seconds between two checkpoints of a running run (keep_going)
+RUNNING = ".running"         # a running run's checkpoint: results/<character>.<start>.running
 ARNEBIA = "arnebia"
 FARMING = "farming"          # a record's kind: farming, or a job that isn't (TOOL)
 TOOL = "tool"
@@ -61,6 +63,9 @@ TOOLS: dict[str, str] = {"buy_collection": N_("Buying collection items"), "gem_m
 # The jobs that turn a farming run's loot into arnebia: what they bring counts in its earnings.
 SELLING = ("sell_shards", "clean_bag")
 RESTOCK = "restock"          # the job that buys supplies: a farming run's own counts in its expenses
+# the danger zones (and the map poisoned all over) farmed inside, as a record counts them: the visits, the
+# minutes inside, and how each visit ended (for low fusion power, or for anything else)
+ZONE_COUNTS = ("zone_entries", "zone_minutes", "zone_leaves_power", "zone_leaves_other")
 MOVES = ("thrown", "sold", "stored", "bought", "withdrawn")
 OUT = ("thrown", "sold", "stored")      # left the bag after being picked up
 IN = ("bought", "withdrawn")            # came into the bag without being picked up
@@ -220,8 +225,9 @@ class CombatStats:
                 target = h[0]
                 amount = int(h[2]) if len(h) > 2 and isinstance(h[2], (int, float)) else 0
                 kind = _kind(h[1])
+                amount = abs(amount)    # one sign for every total (the skill rows always counted it so)
                 if row is not None:
-                    self._count(row, kind, abs(amount), target, me_id, pets)
+                    self._count(row, kind, amount, target, me_id, pets)
                 if mine and target != me_id:
                     self.given.add(kind, amount, skill, {"id": target, "name": names.get(target)})
                 elif not mine and target == me_id:
@@ -355,6 +361,9 @@ class _Part:
         self.xp_lost = 0                      # what the next level needs went up: a death, the XP loser
         self.kills = self.deaths = 0
         self.chests = 0                       # treasure chests opened while farming
+        self.zone_entries = 0                 # visits of a danger zone farmed inside...
+        self.zone_seconds = 0.0               # ... the time inside them...
+        self.zone_leaves_power = self.zone_leaves_other = 0     # ... and why they ended (ZONE_COUNTS)
 
     def add_changes(self, was: Mapping[str, int], now: Mapping[str, int]) -> None:
         """One bag reading's change since the last: into the net changes, and the arnebia also
@@ -373,7 +382,7 @@ class _Part:
     def busy(self) -> bool:
         return bool(any(self.changes.values()) or any(any(v.values()) for v in self.moved.values())
                     or any(self.gains.values()) or self.xp or self.xp_lost or self.kills or self.deaths
-                    or self.chests)
+                    or self.chests or self.zone_entries)
 
 
 class _MapPart:
@@ -391,6 +400,12 @@ class _MapPart:
         return {"minutes": round(self.seconds / 60.0, 1), "kills": self.kills, "deaths": self.deaths,
                 "chests": self.chests, "arnebia": self.arnebia,
                 "shards": {n: v for n, v in self.shards.items() if v}}
+
+
+def _not_the_runs(bot: object, me: Mapping[str, Any]) -> bool:
+    """Is another character in the game than the run's (by the game's id; no id says nothing)?"""
+    want: object = getattr(bot, "char_id", None)
+    return bool(want and me.get("id") and me.get("id") != want)
 
 
 class Tally:
@@ -448,14 +463,57 @@ class Tally:
         self.farm_map: int | None = None         # the map being farmed now, None between farms
         self.map_since = self.started            # when farm_map's time was last counted
         self.map_on = False                      # ... and whether we were on it, farming, then
+        self.zone_map: int | None = None         # the map of the danger zone visit under way (note_zone_in)
+        self.zone_since = self.started           # when its time was last counted...
+        self.zone_on = False                     # ... and whether we were on that map then
         self.combat = CombatStats(clock)
         self.combat.on = self.main == FARMING
         self.last_update = 0.0
         self.prices = _prices()
         self.shop_prices = shop_prices()
         self.saved = False                 # save() writes a run's records once, however often it is called
+        self.saving = False                # ... and one save is under way (a second, on another thread, waits for nothing)
         self.spoken = self.clock.time()    # for the spoken progress lines (results_every)
         self.deadlines: list[float] = []   # clock times the run ends at the latest (deadline())
+        self.keep_every: float | None = None     # seconds between checkpoints; None: none are kept (keep_going)
+        self.kept_at = -math.inf                 # the clock time of the last checkpoint
+        self.kept_path: str | None = None        # the checkpoint's file, once there is one
+
+    def keep_going(self, every: float = CHECKPOINT_EVERY) -> None:
+        """Keep what the run has earned in a checkpoint file while it runs, at most every `every`
+        seconds of its clock (the readings in update() carry it out). A run that never reaches its
+        end (the program killed, the power gone) leaves nothing else: recover() at the next start
+        puts what the checkpoint holds into the character's results. save() takes the file away."""
+        self.keep_every = every
+
+    def _keep(self, now: float) -> None:
+        if self.keep_every is None or self.saved or self.ended is not None or now - self.kept_at < self.keep_every:
+            return
+        self.kept_at = now
+        try:
+            records = _worth(self.results())
+            if not records:
+                return                   # nothing to keep yet
+            who = self.profile or self.character
+            path = self.kept_path or _checkpoint_file(who, self.started)
+            json.save(path, {"who": who, "records": records}, indent=None)
+            self.kept_path = path
+            _live.add(path)
+        except Exception as e:           # the checkpoint is a safety net: never a reason to stop the run
+            carry_on(e, "keeping the run's results so far")
+
+    def _drop_checkpoint(self) -> None:
+        """The run's records are in the results file: its checkpoint has nothing more to say."""
+        path, self.kept_path, self.keep_every = self.kept_path, None, None
+        if path is None:
+            return
+        _live.discard(path)
+        try:
+            filelock.delete(path)        # (the app holds its results folder's files: its own delete lets go first)
+        except FileNotFoundError:
+            pass
+        except OSError as e:             # left there: the next start finds its records saved already
+            carry_on(e, "taking away the run's checkpoint")
 
     # the main activity's numbers, as the run's own record has them
     @property
@@ -478,22 +536,32 @@ class Tally:
         return self.parts.get(self.doing) if self.doing is not None else None
 
     # ------------------------------------------------------------ reading
+    def _reading(self, bot: Parts) -> tuple[list[dict[str, Any]], dict[str, Any], int] | None:
+        """The bag, the character and the map, read now; None when they can't be, or when another
+        character is in the game: none of that is the run's."""
+        try:
+            rows = bot.bag_rows()
+            me = bot.me()               # (after the bag: a switch in between shows here too)
+            mid = bot.map_id()
+        except STOPPING:
+            raise                       # a stop, a death or a lost agent must not read as "no stats"
+        except PausedUnread:
+            return None                 # the game gone as the run pauses or ends: no reading, no failure
+        except Exception as e:          # a reading is a convenience; never stop a run for it
+            note_failure(bot, "the run's statistics", e)
+            return None
+        return None if _not_the_runs(bot, me) else (rows, me, mid)
+
     def update(self, bot: Parts, force: bool = False) -> None:
         now = self.clock.time()
         if not force and now - self.last_update < UPDATE_EVERY:
             return
         self.last_update = now
-        try:
-            rows = bot.bag_rows()
-            me = bot.me()
-            mid = bot.map_id()
-        except STOPPING:
-            raise                       # a stop, a death or a lost agent must not read as "no stats"
-        except PausedUnread:
-            return                      # the game gone as the run pauses or ends: no reading, no failure
-        except Exception as e:          # a reading is a convenience; never stop a run for it
-            note_failure(bot, "the run's statistics", e)
+        self._keep(now)
+        read = self._reading(bot)
+        if read is None:
             return
+        rows, me, mid = read
         bag: dict[str, int] = {}
         for r in rows:
             n = (r.get("name") or "").strip()
@@ -503,10 +571,12 @@ class Tally:
         with self.lock:
             part = self._part()
             here = self._on_the_farm(mid)
+            fought = self._on_the_farm(mid, left=True)
             # the clock now, not before the readings: a pause or a reconnection inside them counted
             # the map's time up to later already. On the map whatever we do there: a pause or a job
             # on it is no trip away from it
             self._count_map_time(self.clock.time(), self.farm_map is not None and mid == self.farm_map)
+            self._count_zone_time(self.clock.time(), mid == self.zone_map)
             if bag:
                 if self.bag0 is None:
                     self.bag0 = dict(bag)
@@ -515,9 +585,9 @@ class Tally:
                     if here is not None:
                         _map_changes(here, self.bag, bag)
                 self.bag = bag
-            if here is not None:
-                here.kills += max(0, kills - self.counters[0])
-                here.deaths += max(0, deaths - self.counters[1])
+            if fought is not None:
+                fought.kills += max(0, kills - self.counters[0])
+                fought.deaths += max(0, deaths - self.counters[1])
             self.note_sheet(me.get("sheet"))
             if part is not None:
                 if self.doing == FARMING:
@@ -526,6 +596,31 @@ class Tally:
             self.counters = (kills, deaths)
             if mid and mid not in self.maps and self.doing == FARMING:
                 self.maps.append(mid)
+
+    def settle(self, bot: Parts, quiet: bool = False) -> None:
+        """Count what the kills, the bag and the deaths have made since the last reading, now, before
+        the map farmed changes (a farm begins or ends, a trip sets out): a reading is credited to the
+        map it is made on, so what was left for a later one would go to the next map, or to none.
+        quiet: for an end that must not be stopped by it (a lost game, a stop): nothing is raised and
+        a game that is gone isn't waited for. Otherwise a stop (STOPPING) propagates, as in any reading,
+        and any other failure is only noted (note_failure)."""
+        counting: Callable[[], object] | None = getattr(bot, "count_kills", None)
+        held: object = getattr(bot, "_once", "")
+        if quiet:
+            vars(bot)["_once"] = "end"
+        try:
+            if counting is not None:
+                counting()
+            self.update(bot, force=True)
+        except STOPPING:
+            if not quiet:
+                raise                   # a stop, a death or a lost agent is the caller's to see
+        except Exception as e:  # noqa: BLE001 - a counting convenience: never in the way of a trip or an end
+            if not quiet:
+                note_failure(bot, "the run's statistics", e)
+        finally:
+            if quiet:
+                vars(bot)["_once"] = held
 
     def note_chest(self) -> None:
         """The bot opened a treasure chest (its loot comes in with the bag's next reading)."""
@@ -549,14 +644,20 @@ class Tally:
     def leave_map(self, mid: int | None) -> None:
         """A trip sets out from map mid: the farmed map's time is counted up to now if we were on it,
         and none of the trip is (nothing may be read on the way: a death's way back, a flight to town,
-        then the first reading back on the map)."""
+        then the first reading back on the map). The same for a danger zone visit under way."""
         with self.lock:
-            self._count_map_time(self.clock.time(), mid is not None and mid == self.farm_map)
-            self.map_on = False
+            now = self.clock.time()
+            self._count_map_time(now, mid is not None and mid == self.farm_map)
+            self._count_zone_time(now, mid is not None and mid == self.zone_map)
+            self.map_on = self.zone_on = False
 
-    def _on_the_farm(self, mid: int | None) -> _MapPart | None:
-        """The farmed map's part when a reading made on map mid counts for it: farming, on it."""
-        if self.farm_map is None or self.doing != FARMING or mid != self.farm_map:
+    def _on_the_farm(self, mid: int | None, left: bool = False) -> _MapPart | None:
+        """The farmed map's part when a reading made on map mid counts for it: farming, on it. left:
+        for the kills and deaths, also the first reading after the game took us off it with no trip begun
+        (map_on is still true: a death sends us to town, a stone or a kick elsewhere): the death and the
+        kills before it happened on the farmed map, not in the town they are read in. Not the bag: what
+        it changes in town (a purchase, a sale) is no farm's."""
+        if self.farm_map is None or self.doing != FARMING or (mid != self.farm_map and not (left and self.map_on)):
             return None
         return self.by_map.setdefault(self.farm_map, _MapPart())
 
@@ -571,6 +672,54 @@ class Tally:
             self.by_map.setdefault(self.farm_map, _MapPart()).seconds += now - self.map_since
         self.map_since, self.map_on = now, on_it
 
+    # ------------------------------------------------------------ danger zones
+    def note_zone_in(self, mid: int) -> None:
+        """A visit of a danger zone on map mid begins: the character farms inside it (engine/zonefarm),
+        or on a map poisoned all over (engine/poisonmap). One already under way goes on (its
+        protection changed: the talent's beast, or back)."""
+        with self.lock:
+            if self.zone_map is not None:
+                return
+            now = self.clock.time()
+            self._count_map_time(now, mid == self.farm_map)     # (a look too: on it from here)
+            self.zone_map, self.zone_since, self.zone_on = mid, now, True
+            self.parts.setdefault(FARMING, _Part()).zone_entries += 1
+
+    def note_zone_out(self, low_power: bool = False, gone: bool = False) -> None:
+        """The visit under way ends (none: nothing): one leave, for low fusion power or for anything
+        else. gone: the time since the last look isn't counted (a death: when it came isn't known)."""
+        with self.lock:
+            if self.zone_map is None:
+                return
+            now = self.clock.time()
+            self._count_zone_time(now, self.zone_on and not gone)
+            if self.zone_map == self.farm_map and not gone:
+                # the visit was on the farmed map up to here: the map's time too (the walk off a
+                # poisoned map ends on another, with no look on the way)
+                self._count_map_time(now, self.map_on)
+            part = self.parts.setdefault(FARMING, _Part())
+            if low_power:
+                part.zone_leaves_power += 1
+            else:
+                part.zone_leaves_other += 1
+            self.zone_map = None
+
+    def note_zone_stop(self) -> None:
+        """The player's Stop during a visit: its time up to now, and no leave - the character is
+        left inside."""
+        with self.lock:
+            self._count_zone_time(self.clock.time(), self.zone_on)
+            self.zone_map = None
+
+    def _count_zone_time(self, now: float, on_it: bool) -> None:
+        """As _count_map_time, for the time of a danger zone visit: the time since the last count,
+        when we were on its map at both ends and farming (no pause, job or trip), never backwards."""
+        if now < self.zone_since:
+            return
+        if self.zone_map is not None and self.doing == FARMING and on_it and self.zone_on:
+            self.parts.setdefault(FARMING, _Part()).zone_seconds += now - self.zone_since
+        self.zone_since, self.zone_on = now, on_it
+
     def note_sheet(self, sheet: dict[str, Any] | None) -> None:
         with self.lock:
             self._note_sheet(sheet)
@@ -584,9 +733,11 @@ class Tally:
             if _whole(said):
                 self._count_drop(said)
             self.drop_left, self.drop_at = left, self.clock.time()
-        if not sheet or sheet.get("level", -1) < 0:
+        if not sheet or not _whole(sheet.get("level", -1)) or sheet.get("level", -1) < 0:
             return
-        cur: dict[str, int] = {k: sheet.get(k, -1) for k in ("contribution", "xp_needed", "level", "merit")}
+        # a number the sheet gave as null or text is no reading (-1): one bad field costs only itself
+        cur: dict[str, int] = {k: v if _whole(v) else -1
+                               for k, v in ((k, sheet.get(k, -1)) for k in ("contribution", "xp_needed", "level", "merit"))}
         prev = self.sheet
         part = self._part()
         if prev is None:
@@ -667,6 +818,7 @@ class Tally:
         with self.lock:
             now = self.clock.time()
             self._count_map_time(now, self.map_on)       # (where we are hasn't changed)
+            self._count_zone_time(now, self.zone_on)
             if self.doing is None:
                 self.paused_s += now - self.since
             else:
@@ -738,6 +890,9 @@ class Tally:
                 used[n] = -v
         s1: dict[str, Any] = self.sheet or {}
         farming = key == FARMING
+        inside = part.zone_seconds
+        if farming and self.doing == FARMING and self.zone_map is not None and self.zone_on:
+            inside += max(0.0, end - self.zone_since)        # (the visit under way, as by_map's map)
         rec: Record = {
             "character": self.character,
             **({"profile": self.profile} if self.profile else {}),
@@ -746,6 +901,8 @@ class Tally:
             "start": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started)),
             "minutes": round(seconds / 60.0, 1),
             "kills": part.kills, "deaths": part.deaths, "chests": part.chests,
+            "zone_entries": part.zone_entries, "zone_minutes": round(inside / 60.0, 1),
+            "zone_leaves_power": part.zone_leaves_power, "zone_leaves_other": part.zone_leaves_other,
             "arnebia": sum(d for n, d in changes.items() if n.lower() == ARNEBIA),
             "shards": {n: d for n, d in changes.items() if is_shard(n)},
             "items": {n: d for n, d in changes.items() if n.lower() != ARNEBIA and not is_shard(n)},
@@ -817,28 +974,132 @@ class Tally:
         through counts as that once: a failed one (a full disk) cuts the file back to where it was,
         so no half record is left, raises, and can be tried again."""
         with self.lock:
-            if self.saved:
+            if self.saved or self.saving:
                 return                   # once only: a second save would count the run's usage twice
+            self.saving = True           # taken under the lock, so two threads can't both go on
             records = self.results()
-        lines: list[str] = []
-        for r in records:
-            empty = not (r["kills"] or r["deaths"] or r["arnebia"] or r["picked"] or r["used"]
-                         or r["contribution"] or r["experience"] or r.get("experience_lost"))
-            if empty and (r["minutes"] < 0.5 or len(records) > 1):
-                continue                 # nothing happened (a script that only ran the chores); don't clutter
-            lines.append(json.dumps(r, ensure_ascii=False) + "\n")
-        if lines:
-            who = self.profile or self.character
-            adopt_old_file(who)        # (once; a file another program held is moved now, if it can be)
-            with json.lock_for(file_of(who)):
-                # the old file still there (it couldn't be moved): written to, so the history stays
-                # in one file - a new one beside it would have kept the old one from ever moving
-                path = _readable(who)
-                with json.lock_for(path):
-                    os.makedirs(RESULTS, exist_ok=True)
-                    _append_whole(path, "".join(lines))
+        try:
+            lines = [json.dumps(r, ensure_ascii=False) + "\n" for r in _worth(records)]
+            if lines:
+                who = self.profile or self.character
+                adopt_old_file(who)        # (once; a file another program held is moved now, if it can be)
+                with json.lock_for(file_of(who)):
+                    # the old file still there (it couldn't be moved): written to, so the history stays
+                    # in one file - a new one beside it would have kept the old one from ever moving
+                    path = _readable(who)
+                    with json.lock_for(path):
+                        os.makedirs(RESULTS, exist_ok=True)
+                        _append_whole(path, "".join(lines))
+        except BaseException:
+            with self.lock:
+                self.saving = False      # nothing was kept: it can be tried again
+            raise
         with self.lock:
             self.saved = True
+            self.saving = False
+        self._drop_checkpoint()
+
+    def live_results(self) -> list[Record]:
+        """results() for a window or a message that adds them to the saved ones (runs()): none once the
+        run is saved, or while it is being saved - its records are in the file by then, and would be
+        counted twice."""
+        with self.lock:
+            if self.saved or self.saving:
+                return []
+            return self.results()
+
+
+def _worth(records: list[Record]) -> list[Record]:
+    """The records worth keeping: not one of a run where nothing happened (a script that only ran
+    the chores), which would only clutter the history."""
+    out: list[Record] = []
+    for r in records:
+        empty = not (r.get("kills") or r.get("deaths") or r.get("arnebia") or r.get("picked") or r.get("used")
+                     or r.get("contribution") or r.get("experience") or r.get("experience_lost")
+                     or r.get("merit") or r.get("chests") or r.get("levels") or r.get("zone_entries"))
+        if empty and (_num(r.get("minutes")) < 0.5 or len(records) > 1):
+            continue
+        out.append(r)
+    return out
+
+
+# ---------------------------------------------------------------- a run that never ended
+# A run's records are saved once, when it ends. While it runs (keep_going) they are also kept in
+# results/<character file>.<start>.running, written whole or not at all, and taken away by save().
+# One still there at the next start belongs to a run that never got to save: recover() adds its
+# records to the character's results (once: a record already there, from a save that was cut just
+# before the file went, is not added again) and takes the file away.
+_live: set[str] = set()      # the checkpoints of the runs going in this program: not recover()'s to take
+
+
+def _checkpoint_file(who: str, started: float) -> str:
+    return file_of(who)[:-len(".jsonl")] + "." + time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(started)) + RUNNING
+
+
+def _identity(r: Mapping[str, Any]) -> tuple[str, str, str]:
+    return str(r.get("start")), str(r.get("run")), str(r.get("kind"))
+
+
+def _known(path: str) -> set[tuple[str, str, str]]:
+    """The (start, run, kind) of every record already in a results file."""
+    found: set[tuple[str, str, str]] = set()
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if json.is_object(r):
+                    found.add(_identity(r))
+    except OSError:
+        pass
+    return found
+
+
+def recover() -> int:
+    """At the start: the records of the runs that never ended (see above) put into their
+    characters' results. How many were added."""
+    try:
+        names = sorted(n for n in os.listdir(RESULTS) if n.endswith(RUNNING))
+    except OSError:
+        return 0
+    return sum(_recover_one(os.path.join(RESULTS, n)) for n in names if os.path.join(RESULTS, n) not in _live)
+
+
+def _recover_one(path: str) -> int:
+    try:
+        raw: object = json.read(path)
+    except (OSError, ValueError):
+        return 0                         # not ours to judge: left where it is
+    who = raw.get("who") if json.is_object(raw) else None
+    kept = raw.get("records") if json.is_object(raw) else None
+    if not isinstance(who, str) or not json.is_array(kept):     # (no name: the unnamed results, as save() puts them)
+        return 0
+    records = [r for r in kept if json.is_object(r) and _record(json.dumps(r)) is not None]
+    for r in records:
+        if r.get("remaining_minutes") is not None:
+            r["remaining_minutes"] = 0.0     # whatever it had left, it is over
+    records = _worth(records)
+    added = 0
+    try:
+        adopt_old_file(who)
+        with json.lock_for(file_of(who)):
+            target = _readable(who)
+            with json.lock_for(target):
+                have = _known(target)
+                fresh = [r for r in records if _identity(r) not in have]
+                if fresh:
+                    os.makedirs(RESULTS, exist_ok=True)
+                    _append_whole(target, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in fresh))
+                added = len(fresh)
+        filelock.delete(path)
+    except FileNotFoundError:
+        pass                             # taken away meanwhile
+    except OSError as e:                 # the next start tries again
+        carry_on(e, "recovering the results of a run that never ended")
+        return 0
+    return added
 
 
 def _append_whole(path: str, text: str) -> None:
@@ -863,6 +1124,35 @@ def doing(bot: Parts, name: str) -> contextlib.AbstractContextManager[None]:
     farming (a run that keeps no results: nothing)."""
     tally: Tally | None = getattr(bot, "tally", None)
     return tally.activity(bot, name) if tally is not None else contextlib.nullcontext()
+
+
+def zone_entered(bot: Parts, mid: int) -> None:
+    """The bot farms inside a danger zone of map mid from now on (or on a map poisoned all over):
+    tell the results (a run that keeps none: nothing)."""
+    tally: Tally | None = getattr(bot, "tally", None)
+    if tally is not None:
+        tally.note_zone_in(mid)
+
+
+def zone_left(bot: Parts, low_power: bool = False, gone: bool = False) -> None:
+    """The visit of a danger zone under way, if any, is over (Tally.note_zone_out)."""
+    tally: Tally | None = getattr(bot, "tally", None)
+    if tally is not None:
+        tally.note_zone_out(low_power, gone)
+
+
+def zone_farm_over(bot: Parts) -> None:
+    """The farm ends with a danger zone visit under way: a leave, for other than low power. A player's
+    Stop counts none while the character is on the zone's map (it is left inside), only the time. Read
+    where we are first: fled to town meanwhile, the time there is no time inside."""
+    tally: Tally | None = getattr(bot, "tally", None)
+    if tally is None or tally.zone_map is None:
+        return
+    tally.settle(bot, quiet=True)
+    if bot.stop_event.is_set() and tally.zone_on:
+        tally.note_zone_stop()
+    else:
+        tally.note_zone_out()
 
 
 def moved(bot: Parts, how: str, item: str, n: int) -> None:
@@ -1069,9 +1359,61 @@ def _counts(v: object) -> bool:
         isinstance(n, (int, float)) and not isinstance(n, bool) for n in v.values()))
 
 
+SIDE_COUNTS = ("hits", "misses", "crits", "breaks", "normals", "damage")
+SKILL_COUNTS = ("uses", "hits", "misses", "crits", "damage", "healed")
+SIDE_HITS = ("best", "best_normal", "best_crit", "best_break", "last", "last_crit", "last_break")
+
+
+def _side_sound(side: object) -> bool:
+    """One direction of the damage block: counts that are numbers, hits that carry a damage."""
+    if side is None:
+        return True
+    if not json.is_object(side):
+        return False
+    if not all(k not in side or _is_num(side[k]) for k in SIDE_COUNTS):
+        return False
+    for k in SIDE_HITS:
+        hit: object = side.get(k)
+        if hit is not None and not (json.is_object(hit) and _is_num(hit.get("damage"))
+                                    and (hit.get("target") is None or json.is_object(hit["target"]))):
+            return False
+    monsters: object = side.get("by_monster")
+    return monsters is None or (json.is_object(monsters)
+                                and all(json.is_object(m) and _side_sound(m) for m in monsters.values()))
+
+
+def _combat_sound(c: object) -> bool:
+    """The damage block (a run's combat) has the shape the reports and add_up read: objects where
+    they take objects, numbers where they add."""
+    if c is None:
+        return True
+    if not json.is_object(c):
+        return False
+    if not (_side_sound(c.get("given")) and _side_sound(c.get("received"))):
+        return False
+    kill: object = c.get("last_kill")
+    if kill is not None and not json.is_object(kill):
+        return False
+    skills: object = c.get("skills")
+    if skills is not None and not (json.is_object(skills) and all(
+            json.is_object(row) and all(k not in row or _is_num(row[k]) for k in SKILL_COUNTS) for row in skills.values())):
+        return False
+    heals: object = c.get("heals")
+    return heals is None or (json.is_object(heals) and all(
+        h is None or (json.is_object(h) and all(h.get(k) is None or _is_num(h[k]) for k in ("amount", "times")))
+        for h in heals.values()))
+
+
+NUMBERS = ("contribution", "merit", "experience", "experience_lost", "levels", "arnebia", "paused_minutes",
+           "shard_value", *ZONE_COUNTS)         # the report adds and compares these
+
+
 def _sound(r: Record) -> bool:
     """The record's tables have the shape the reports read."""
-    return (all(_counts(r.get(k)) for k in ("shards", "items", "picked", "used"))
+    return (all(r.get(k) is None or _is_num(r[k]) for k in NUMBERS if k in r)
+            and (r.get("run") is None or isinstance(r["run"], str))
+            and _combat_sound(r.get("combat"))
+            and all(_counts(r.get(k)) for k in ("shards", "items", "picked", "used"))
             and all(r.get(k) is None or (json.is_object(r[k]) and all(json.is_object(v) and _counts(v) for v in r[k].values()))
                     for k in ("moved", "purchases"))
             and (r.get("by_map") is None or (json.is_object(r["by_map"])
@@ -1128,6 +1470,8 @@ def upgrade(r: Record) -> Record:
         r["restock_apart"] = True
     if r["kind"] == FARMING:
         _farm_time(r)
+    for k in ZONE_COUNTS:
+        r.setdefault(k, 0)       # (from before the danger zones were counted)
     return r
 
 
@@ -1258,10 +1602,10 @@ def add_up(results: Iterable[Record]) -> Record:
              "arnebia": 0, "arnebia_in": 0, "arnebia_out": 0, "sales": 0,
              "shards": {}, "shard_value": 0, "contribution": 0, "merit": 0, "experience": 0, "experience_lost": 0,
              "levels": 0, "items": {}, "picked": {}, "used": {}, "moved": {}, "purchases": {}, "level": -1, "xp_needed": -1,
-             "combat": None, "kind": results[0]["kind"] if results else FARMING}
+             "combat": None, "kind": results[0]["kind"] if results else FARMING, **dict.fromkeys(ZONE_COUNTS, 0)}
     for r in results:
         for k in ("minutes", "paused_minutes", "kills", "deaths", "chests", "arnebia", "arnebia_in", "arnebia_out", "sales",
-                  "shard_value", "contribution", "merit", "experience", "experience_lost", "levels"):
+                  "shard_value", "contribution", "merit", "experience", "experience_lost", "levels", *ZONE_COUNTS):
             v = r.get(k, 0)
             total[k] += v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
         for k in ("shards", "items", "picked", "used"):
@@ -1288,6 +1632,7 @@ def add_up(results: Iterable[Record]) -> Record:
                 combat["last_kill"] = c["last_kill"]
     total["minutes"] = round(total["minutes"], 1)
     total["paused_minutes"] = round(total["paused_minutes"], 1)
+    total["zone_minutes"] = round(total["zone_minutes"], 1)
     if total["kind"] == FARMING:
         total["farm_minutes"] = round(sum(_num(r.get("farm_minutes")) for r in results), 1)
         # the drop time used by the runs that say it (older ones didn't keep it), and how many don't
@@ -1405,6 +1750,10 @@ def _time_lines(r: Record) -> list[str]:
         out.append(_("Drop time used: {used} (the game gives {day} a day)", used=_clock(drop), day=_clock(DROP_DAY)))
     if r.get("chests"):
         out.append(_("Chests opened: {n}", n=r["chests"]))
+    if r.get("zone_entries"):
+        words = _zone_words(r, _clock(r.get("zone_minutes")))
+        out.append(_("Danger zones: {entries}, {time} inside, {left}", **words) if words["left"]
+                   else _("Danger zones: {entries}, {time} inside", **words))
     if "runs" in r:
         out.append(_("Runs: {n}", n=r["runs"]))
     elif "remaining_minutes" in r:
@@ -1414,6 +1763,15 @@ def _time_lines(r: Record) -> list[str]:
     if r.get("paused_minutes"):
         out.append(_("Paused: {n} min, not counted", n=_n(r["paused_minutes"])))
     return out
+
+
+def _zone_words(r: Record, time_inside: str) -> dict[str, str]:
+    """The parts of a record's danger zones line: the visits, the time inside, and how many of them
+    ended for low fusion power ("" when none did: nothing about it then, the talent uses none)."""
+    n, low = int(_num(r.get("zone_entries"))), int(_num(r.get("zone_leaves_power")))
+    left = "" if low == 0 else (_("left once for low fusion power") if low == 1 else
+                                _("left {n} times for low fusion power", n=_n(low)))
+    return {"entries": _("1 entry") if n == 1 else _("{n} entries", n=_n(n)), "time": time_inside, "left": left}
 
 
 def _earnings_lines(r: Record) -> list[str]:
@@ -1557,8 +1915,8 @@ def _biggest(d: Mapping[str, int] | None) -> list[tuple[str, int]]:
 
 def _fate(name: str, moved: dict[str, dict[str, int]]) -> str:
     """Where some of a picked-up item went: "9 thrown away, 4 sold"."""
-    words = {"thrown": _("{n} thrown away"), "sold": _("{n} sold"), "stored": _("{n} stored")}
-    bits = [words[how].format(n=_n(moved[how][name])) for how in OUT if (moved.get(how) or {}).get(name)]
+    words = {"thrown": N_("{n} thrown away"), "sold": N_("{n} sold"), "stored": N_("{n} stored")}
+    bits = [_(words[how], n=_n(moved[how][name])) for how in OUT if (moved.get(how) or {}).get(name)]
     return ", ".join(bits)
 
 
@@ -1610,7 +1968,7 @@ def report(r: Record, title: str) -> str:
         lines.append(_("Experience lost (deaths): {n}", n="-" + _n(r["experience_lost"])))
     if r.get("levels"):
         lines.append(_("Levels gained: {n}, now level {level}", n=r["levels"], level=r.get("level")))
-    if r.get("xp_needed", -1) > 0:
+    if _num(r.get("xp_needed", -1)) > 0:
         lines.append(_("Next level needs {n} more experience", n=_n(r["xp_needed"])))
     line(_("Arnebia"), r.get("arnebia", 0))
     line(_("Battlefield merit"), r.get("merit", 0))
@@ -1630,9 +1988,9 @@ def report(r: Record, title: str) -> str:
             fate = _fate(n, moved)
             lines.append("    +%s %s%s" % (_n(v), n, " (%s)" % fate if fate else ""))
         gone = {how: sum(v for n, v in (moved.get(how) or {}).items() if is_shard(n)) for how in OUT}
-        words = {"thrown": _("Shards thrown away: {n}"), "sold": _("Shards sold: {n}"),
-                 "stored": _("Shards put into the storehouse: {n}")}
-        lines += [words[how].format(n=_n(gone[how])) for how in OUT if gone[how]]
+        words = {"thrown": N_("Shards thrown away: {n}"), "sold": N_("Shards sold: {n}"),
+                 "stored": N_("Shards put into the storehouse: {n}")}
+        lines += [_(words[how], n=_n(gone[how])) for how in OUT if gone[how]]
     other = _biggest({n: v for n, v in picked.items() if not is_shard(n)})
     if other:
         lines.append(_("Other items picked up:"))
@@ -1754,6 +2112,10 @@ def short(r: Record, drop: int | None = None) -> str:
     bits.append(_("{n} kills", n=r.get("kills", 0)))
     if r.get("chests"):
         bits.append(_("1 chest opened") if r["chests"] == 1 else _("{n} chests opened", n=r["chests"]))
+    if r.get("zone_entries"):
+        words = _zone_words(r, spoken_time(60 * _num(r.get("zone_minutes"))))
+        bits.append(_("zones: {entries}, {time} inside, {left}", **words) if words["left"]
+                    else _("zones: {entries}, {time} inside", **words))
     if r.get("contribution"):
         bits.append(_("{n} contribution", n=_n(r["contribution"])))
     if r.get("experience"):

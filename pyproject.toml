@@ -4,7 +4,7 @@
 
 [project]
 name = "unclefarmer"
-version = "1.0.19"            # release.py sets this together with unclefarmer/__init__.py
+version = "1.0.20"            # release.py sets this together with unclefarmer/__init__.py
 description = "A farming bot for Mist World."
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-# Checking the code: check.py, the benchmarks, nightwatch.py and profile_bot.py.
+# Checking the code: check.py and the test suite.
 dev = [
     "pytest>=8",
     "pytest-cov>=5",
@@ -27,14 +27,13 @@ dev = [
     "pytest-xdist>=3.6",
     "ruff>=0.17",
     "pyright>=1.1.400",
-    "yappi",
-    "py-spy",
-    "cachebox",
     "pip-audit>=2.10",
     "check-manifest>=0.50",
 ]
 # Building the shareable folder: build_exe.py and release.py.
 build = ["nuitka"]
+# Opt in for profiling.
+profiling = ["yappi", "py-spy"]
 
 # Only for the source distribution (MANIFEST.in), which check-manifest builds and compares with
 # git: the app is run from its folder and never installed, so nothing is packaged as modules

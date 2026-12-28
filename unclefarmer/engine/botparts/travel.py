@@ -10,9 +10,10 @@ import math
 import re
 from typing import Any, cast
 
-from ... import atlas, dungeons, jsonio, knowledge, travel
+from ... import atlas, dangerzones, dungeons, jsonio, knowledge, travel
 from ...i18n import _
-from .. import beasts, combat, combos, dungeonhold, keyslots, ridedoor, teleskill, xpcard
+from .. import (beasts, combat, combos, dungeonhold, hazards, keyslots, poisonmap, ridedoor, teleskill,
+                tripplan, xpcard, zonewalk)
 from .base import (CONFIRM, STOPPING, NoWay, Stopped, note_failure)
 from .parts import as_bot, Parts
 
@@ -35,10 +36,11 @@ WaysOut = dict[int, tuple[int, tuple[float, float]]]
 # Immunity ("Immune to Poisoned Terrain Effect Damage") is activated - or the character is on a
 # fusion beast, any kind. So without the talent a trip THROUGH it (the only way to the Underground
 # Water Cave and the sailing port) gets on a beast first and stays on it, fighting nothing on the
-# way; a trip that ends there (farming, gathering) goes, with a warning: fights there are on foot.
+# way; a trip that ends there goes, with a warning: fights there are on foot. A farm of it is the
+# exception: it goes in only protected (engine/poisonmap).
 # Talents are read as combos.py reads them: `mem skills`, activated ones flagged b == 1.
-POISON_MAP = 5141
-POISON_TALENT = "Poison Immunity"
+POISON_MAP = dangerzones.POLSON.map
+POISON_TALENT = dangerzones.POLSON.talent
 POISON_MOUNT_WAIT = 30.0    # seconds to wait for a beast to go on before giving up the crossing
 
 # Below a ride's level the NPC opens no menu: it says "Go to Violet City; requires Level 76 or
@@ -71,18 +73,27 @@ def rides_too_high(b: object) -> dict[int, int]:
     return cast("dict[int, int]", got)
 
 
+def reading_of(b: Any, skills: bool = True) -> tripplan.Reading:
+    """What a trip's plan reads from the game for this bot: the bag, the teleport skills (and the
+    places learned for them), the VIP fares still on and the rides that turned us away. The one reading
+    every trip plan of the bot is made from (the walk and the nearest-NPC choice), and the form of the
+    window's preview of it (tripplan.from_game). skills False: none is cast from here."""
+    rows = b.bag_rows()
+    spells = tuple(teleskill.options(as_bot(b))) if skills else ()
+    return tripplan.Reading(rows=rows, spells=spells, vip=rides_free(b), too_high=frozenset(rides_too_high(b)))
+
+
 def rides_above(b: Any, legs: list[dict[str, Any]], level: int) -> set[Any]:
     """The rides on this way that take only a higher level than ours (0: not known), each said once a
     run. They are left out of the plan being made alone: a level gained opens them."""
-    if level <= 0:
-        return set()
-    needs = {t["id"]: travel.ride_level(t) for t in travel.transports()}
-    above = [leg for leg in legs if leg["do"] == "npc" and needs.get(leg["id"], 0) > level]
-    told: set[Any] = b.__dict__.setdefault("told_too_high", set())
-    for leg in above:
-        if leg["id"] not in told:
-            told.add(leg["id"])
-            say_too_high(b, leg, needs[leg["id"]])
+    above = tripplan.above_level(legs, level)
+    if above:
+        needs = {t["id"]: travel.ride_level(t) for t in travel.transports()}
+        told: set[Any] = b.__dict__.setdefault("told_too_high", set())
+        for leg in above:
+            if leg["id"] not in told:
+                told.add(leg["id"])
+                say_too_high(b, leg, needs[leg["id"]])
     return {leg["id"] for leg in above}
 
 
@@ -138,7 +149,10 @@ class TravelMixin(Parts):
         for _attempt in range(tries):
             start = self.map_id()
             was = self.me()
-            if key:
+            # (on the way out of a danger zone, a window the player wants left open would take the
+            # key: the stone is used by its id then, which the window doesn't stop)
+            # stone: funnel - the one place the stone is pressed for a go_home; each caller carries its own note
+            if key and not (hazards.leaving(self) and self.dialog().get("open")):
                 self.log(_("using the hearthstone key"))
                 self.key(key)
             elif not self.use_item(item):
@@ -151,7 +165,7 @@ class TravelMixin(Parts):
             deadline = self.clock.time() + self.STONE_WAIT
             while self.clock.time() < deadline:
                 self.sleep(0.5)
-                if self.hit(self.me()):
+                if self.hit(self.me()) or hazards.leaving(self):    # (in a zone: potions whatever)
                     self.look_after()
                 if self.map_id() != start:
                     if self.settled_map() == start:
@@ -200,7 +214,8 @@ class TravelMixin(Parts):
         a teleport skill (Mage, Elf) or a travel item from the bag (teleport stones, the hearthstone). The route is planned again
         after every leg, so a wrong guess only costs a re-plan; whatever fails is left out after."""
         dst = int(dst)
-        if dst == POISON_MAP and self.map_id() != POISON_MAP:
+        hazards.require_out(as_bot(self))          # no route is planned from inside a danger zone
+        if dst == POISON_MAP and self.map_id() != POISON_MAP and not poisonmap.farm_trip(as_bot(self)):
             self._warn_poison_stay()               # before anything moves (see POISON_MAP)
         if dst != self.map_id() and (getattr(self, "on_farm_run", False) or getattr(self, "farmed", False)):
             # a farming run leaving the monsters (town, back after a death, home): no experience
@@ -208,8 +223,11 @@ class TravelMixin(Parts):
             xpcard.away(as_bot(self), _("going to {map}", map=atlas.label(dst)))
         tally = getattr(self, "tally", None)
         if tally is not None and dst != self.map_id():
+            if getattr(tally, "map_on", False):
+                tally.settle(self)               # what the farmed map made so far is counted for it
             tally.leave_map(self.map_id())       # the results: no trip is farming time
-        avoid: set[Any] = set(travel.kept_off(self.p))      # the rides the profile switches off
+        # the rides the profile switches off, and the poisoned map's doors while waiting in front of it
+        avoid: set[Any] = tripplan.start_avoid(self.p) | poisonmap.shut_doors(as_bot(self))
         was = getattr(self, "traveling", False)   # a chores run or a survey keeps it on round this
         self.traveling = True
         try:
@@ -224,6 +242,7 @@ class TravelMixin(Parts):
         failed: dict[Any, int] = {}       # transport id -> rides that didn't work this trip
         for _leg in range(40):
             mid = self.map_id()
+            poisonmap.moved(as_bot(self), mid)       # (off a poisoned map: the visit there is over)
             if atlas.is_ride(mid):
                 # An airship's flight hall, a cable car: the game moves us on by itself. No plan,
                 # no keys, no stuck checks here - wait for the real map change, then plan again
@@ -250,6 +269,12 @@ class TravelMixin(Parts):
             if steps != said and len(legs) > 1:
                 self.log(_("route to {map}: {steps}", map=atlas.label(dst), steps=" / ".join(steps)))
             said = steps[1:]
+            # a poisoned map's door, or the way off one: waited at, walked out of first, or gone on
+            gate = poisonmap.gate(as_bot(self), legs, dst, goal_cell)
+            if gate == "stop":
+                return
+            if gate == "replan":
+                continue
             # a leg into Polson Wetland, or across it, on the way somewhere else: on a beast first
             crossing = dst != POISON_MAP and POISON_MAP in (mid, legs[0].get("dest"))
             self.crossing_poison = self._ride_into_poison(leaving=mid == POISON_MAP) if crossing else False
@@ -300,10 +325,13 @@ class TravelMixin(Parts):
         if self.poison_immune():
             return False
         if leaving:
-            return beasts.ride_any(as_bot(self))
-        end = self.clock.time() + POISON_MOUNT_WAIT
+            on = beasts.ride_any(as_bot(self))
+            if not on:
+                poisonmap.on_foot(as_bot(self))      # (no minutes of a beast to give a message)
+            return on
+        start = self.clock.time()
         while not beasts.ride_any(as_bot(self)):
-            if self.clock.time() >= end:
+            if self.clock.time() >= max(start, getattr(self, "resumed_at", 0.0)) + POISON_MOUNT_WAIT:
                 why = _("can't cross Polson Wetland: Poison Immunity isn't activated and no fusion beast "
                         "would go on (a fused character takes no poison damage there)")
                 self.log(why, speak=True)
@@ -335,41 +363,22 @@ class TravelMixin(Parts):
         a gang base on foot first: its exit has no destination in the map data (the game puts us
         back where we came in), so a plan from inside could only teleport away, however near the
         goal is. The next leg is planned from outside."""
-        me = self.me()
-        if dst != mid and travel.gang_exit(mid) is not None:
-            out, _cost = travel.way_out(mid, (me["x"], me["y"]), avoid)
-            if out:
-                return out
-        rows = self.bag_rows()
-        bag = rows if self.p.get("use_travel_items", False) else []
-        purse = travel.arnebia_in(rows)       # no ride planned that we can't pay for
-        legs = None
-        if self.p.get("prefer_walking", False):
-            # Optional: walk whenever the maps connect on foot (the default is the shortest way,
-            # cable cars and airships included; bag items stay off unless use_travel_items).
-            legs = travel.plan(mid, (me["x"], me["y"]), dst, goal_cell, transport=False, avoid=avoid,
-                               bag=[], items=False)
-        if legs is None:
-            rides, off = travel.ride_rules(self.p)
-            level, too_high = travel.own_level(me), set(rides_too_high(self))
-            while True:
-                legs = travel.plan(mid, (me["x"], me["y"]), dst, goal_cell,
-                               transport=rides, avoid=avoid | off | too_high,
-                               vip=rides_free(self), bag=bag,
-                               hearth_home=self.p.get("hearth_home") or None,
-                               hearth_key=bool(self.p.get("hearthstone_key")),
-                               items=self.p.get("use_travel_items", False), arnebia=purse,
-                               spells=teleskill.options(as_bot(self)))
-                above = rides_above(self, legs or [], level)
-                if above <= too_high:       # none, or a plan that takes them all the same
-                    break
-                too_high |= above       # each time round leaves out one more ride at least
+        # one calculation (tripplan.trip), the same that the walking window's "Show the route" asks over
+        # what its own reading of the game gives: the gang base's way out first, then the profile's
+        # travel settings (travel.plan_for_profile) over the bag, the Arnebia in it, the class's
+        # teleport skill and the rides the level or the game turned away
+        plan_cell = zonewalk.planned(as_bot(self), dst, goal_cell)     # (Walk to to a cell in a zone)
+        # no teleport skill from a poisoned map without its talent (cast off the beast, standing)
+        legs = tripplan.trip(self.p, mid, self.me(), dst, plan_cell, avoid,
+                             lambda: reading_of(self, skills=not poisonmap.no_spells(as_bot(self), mid)),
+                             above=lambda legs, level: rides_above(self, legs, level)).legs
         if legs is None:
             if travel.gang_exit(mid) is not None:
                 raise Stopped(_("{a}: the gang base's way out is in its outer hall, walled off from here - "
                                 "walk out yourself and start again", a=atlas.label(mid)))
             raise NoWay(_("no way from {a} to {b} - go there yourself and start again",
                             a=atlas.label(mid), b=atlas.label(dst)))
+        zonewalk.aim_back(legs, plan_cell, goal_cell)
         return legs
 
     def _take_leg(self, leg: dict[str, Any], avoid: set[Any], failed: dict[Any, int]) -> bool:
@@ -409,7 +418,7 @@ class TravelMixin(Parts):
                 avoid.add("leave")
         else:
             # "map": something moved us off this map on the last stretch - plan again from there
-            return self.walk_to(tuple(leg["cell"])) != "map"
+            return zonewalk.last_stretch(as_bot(self), leg) != "map"
         return False
 
     def _take_exit(self, leg: dict[str, Any], avoid: set[Any], failed: dict[Any, int]) -> None:
@@ -423,7 +432,11 @@ class TravelMixin(Parts):
             self.log(_("{map}: the exit to {dest} brought me round in a loop - planning without it",
                        map=atlas.label(leg["map"]), dest=atlas.label(leg["dest"])))
             return
-        self.cross_exit(leg)
+        homed = poisonmap.walks_homed(self)
+        with poisonmap.planned(self, leg):
+            self.cross_exit(leg)
+        if poisonmap.walks_homed(self) != homed:
+            return          # (the beast lost on the way: the stone took us home - no crossing to note)
         if leg.get("dest") is not None and self.map_id() == leg["dest"]:
             failed[door] = 1          # crossed (a try that didn't cross is no loop)
             at = self.me()
@@ -511,8 +524,8 @@ class TravelMixin(Parts):
 
     def _cab_walk(self, cell: tuple[float, float], door: bool) -> str:
         """A walk in the cabin: a door that refuses is no place to be stuck at - the stuck count never
-        reaches the ways out (get_unstuck: another door back where we came from, the hearthstone),
-        and it starts over after."""
+        reaches the ways out (get_unstuck: another door back where we came from, and the hearthstone
+        when the stones box is ticked), and it starts over after."""
         was = getattr(self, "_unsticking", False)
         self._unsticking = True
         try:
@@ -545,8 +558,11 @@ class TravelMixin(Parts):
     def teleport(self, leg: dict[str, Any]) -> bool:
         """Use a travel item from the bag; choose the destination if it asks; wait to land."""
         mid = self.map_id()
+        # the hearthstone under whatever name the profile gives it (the plan names the leg so)
+        hearth = str(leg["item"]).lower() == travel.hearth_name(self.p).lower()
         self.log(_("using {item} to go to {map}", item=leg["item"], map=atlas.label(leg["dest"])))
-        if leg["item"] == "Hearthstone" and self.p.get("hearthstone_key"):
+        # stone: plan - a leg of a plan the profile's travel settings made (travel.plan_for_profile: the stones box)
+        if hearth and self.p.get("hearthstone_key"):
             self.key(self.p["hearthstone_key"])
         elif not self.use_item(leg["item"]):
             return False
@@ -556,7 +572,7 @@ class TravelMixin(Parts):
                 if not self.wait_dialog(4.0) or self.choose(pick) is None:
                     return False
             ok = self.wait_map_change(mid, self.STONE_WAIT)
-            if ok and leg["item"] == "Hearthstone":
+            if ok and hearth:
                 self.learn_hearth_home()
             if not ok:
                 self.log(_("{item} didn't take me anywhere", item=leg["item"]), speak=True)
@@ -576,49 +592,47 @@ class TravelMixin(Parts):
             failed[key] = failed.get(key, 0) + 1
             if failed[key] >= self.SPELL_TRIES:
                 avoid.add(leg["skill"])
-                self.log(_("leaving {skill} out of this trip and planning again", skill=leg["skill"]))
+                self.log(_("leaving {skill} out of this trip and planning again", skill=leg["skill"]), speak=True)
 
     def spell_slot(self, skill: str, *, bind: bool = True) -> tuple[combat.SkillBook, dict[str, Any]] | None:
         """The skill book and key entry, optionally putting the skill on an empty key first.
         None: it can't be cast from a key."""
         sb = self.skillbook or combat.SkillBook(as_bot(self))
         self.skillbook = sb
-        for _try in range(2):
-            for page in sorted(sb.slots):
-                for x in sb.slots[page]:
-                    if x["name"] == skill:
-                        return sb, x
-            if not bind or not keyslots.put_skill(as_bot(self), skill):
-                return None
-            sb = self.skillbook or combat.SkillBook(as_bot(self))
-        return None
+        try:
+            for _try in range(2):
+                for page in sorted(sb.slots):
+                    for x in sb.slots[page]:
+                        if x["name"] == skill:
+                            return sb, x
+                if not bind or not keyslots.put_skill(as_bot(self), skill):
+                    return None
+                sb = self.skillbook or combat.SkillBook(as_bot(self))
+            return None
+        finally:
+            keyslots.drop_book_unless_smart(as_bot(self))     # (the caller keeps the one it was given)
 
     def cast_teleport(self, leg: dict[str, Any]) -> bool | None:
         """A teleport skill leg (travel "skill"): out of the safe zone, nothing attacking, off the
         beast, open the skill's menu, choose the place, and wait for the new map. An unbound
         teleport opens with Space on its combat skills row.
-        True: arrived. False: this place or skill can't be used (no MP, not in the menu, etc.) -
-        left out of the trip. None: broken off (a hit during the channel, no menu): another try
-        after the fight. A teleport is done only when the map changes: nothing says a channel broke."""
+        True: arrived. False: this place or skill can't be used (no MP, not in the menu, not in the
+        skills panel) - left out of the trip. None: broken off (a hit during the channel, no menu,
+        a window or the panel that wouldn't let the cursor reach the skill): another try after the
+        fight. A teleport is done only when the map changes: nothing says a channel broke."""
         skill, place, mid = leg["skill"], leg["place"], self.map_id()
         slot = self.spell_slot(skill, bind=False)
-        selection = None
-        if slot is None:
-            skills = self.a.json("mem skills")
-            rows: list[dict[str, Any]] = (skills.get("combat") or []) if jsonio.is_object(skills) else []
-            row = next((i for i, entry in enumerate(rows) if entry.get("name") == skill), None)
-            if row is None:
-                return False
-            selection = (row, len(rows))
         ready = self._prepare_teleport(skill, mid)
         if ready is not True:
             return ready
         previous_panel = None
         try:
-            if selection is not None:
-                previous_panel = self.ui().get("panel")
-                if not as_bot(self).panel_cursor(4, *selection):
-                    return False
+            if slot is None:
+                panel = self.ui().get("panel")
+                previous_panel = panel if isinstance(panel, int) else 0     # unreadable: the items
+                selected = self._select_in_panel(skill)
+                if selected is not True:
+                    return selected
                 key = "space"
             else:
                 assert slot is not None
@@ -631,7 +645,11 @@ class TravelMixin(Parts):
             self.key(key)
             d = self.wait_dialog(4.0)
             if d is None or not d.get("top"):
-                self.log(_("{skill} opened no menu (cooling down, or not enough MP?)", skill=skill))
+                if slot is None:
+                    self.log(_("{skill} opened no menu from the skills panel (cooling down, or the game ignored "
+                               "the key?)", skill=skill), speak=True)
+                else:
+                    self.log(_("{skill} opened no menu (cooling down, or not enough MP?)", skill=skill))
                 return None
             seen = teleskill.menu_places(d.get("top"))
             teleskill.learn(as_bot(self), skill, seen)
@@ -656,6 +674,29 @@ class TravelMixin(Parts):
                 self.close_dialogs()
             if isinstance(previous_panel, int) and previous_panel != 4:
                 as_bot(self).goto_panel(previous_panel)
+
+    def _select_in_panel(self, skill: str) -> bool | None:
+        """The cursor of the combat skills panel (4) onto the skill's row, nothing in the way, and
+        checked once more before the key. True: ready. False: the skill isn't in the panel's list.
+        None: the list unreadable, a window that won't close, or a cursor that won't stay on the
+        row - another try, the place is no worse for it."""
+        skills = self.a.json("mem skills")
+        if not jsonio.is_object(skills) or not isinstance(skills.get("combat"), list):
+            return None                       # an error reply, or no list at all
+        rows: list[dict[str, Any]] = skills["combat"]
+        row = next((i for i, entry in enumerate(rows) if entry.get("name") == skill), None)
+        if row is None:
+            return False
+        self.close_text_box()                 # the arrow keys and Space would go into it, or into a menu
+        if not self.close_dialogs():
+            return None
+        if not as_bot(self).panel_cursor(4, row, len(rows)):
+            return None
+        shown = self.ui()
+        if shown.get("panel") != 4 or shown.get("cursor") != row:
+            self.log(_("couldn't reach {skill} in the skills panel", skill=skill), speak=True)
+            return None
+        return True
 
     def _prepare_teleport(self, skill: str, mid: int) -> bool | None:
         """Reach a castable position, check MP and attackers, and dismount."""
@@ -800,8 +841,12 @@ class TravelMixin(Parts):
         return self.map_id() != mid
 
     def cross_exit(self, leg: dict[str, Any]) -> None:
-        """Walk into a map exit, pushing off the edge if walking onto it isn't enough."""
+        """Walk into a map exit, pushing off the edge if walking onto it isn't enough. Never an
+        unplanned step into a poisoned map with nothing protecting us there (engine/poisonmap)."""
         mid = leg["map"]
+        if poisonmap.barred(as_bot(self), leg):
+            self.log(_("not going into {zone}: nothing protects us there", zone=atlas.name(leg["dest"])))
+            return
         if leg.get("dest") is None:
             self.log(_("{map}: walking out of the gang base", map=atlas.label(mid)))
         else:
@@ -847,23 +892,33 @@ class TravelMixin(Parts):
         near cell) the shortest way, riding the fastest Swift fusion beast the whole way - through
         towns and through monster ground alike - and never stopping to fight: a Swift beast can't
         use skills, and it outruns what it passes. Potions still keep HP up. talk: open the NPC's
-        menu on arrival (the player chooses from it)."""
+        menu on arrival (the player chooses from it). A cell in a danger zone is walked into only
+        protected (engine/zonewalk)."""
         was = self.walk_only
         self.walk_only = True
         try:
-            swift = [r for r in beasts.owned(as_bot(self)) if r.get("kind") == "swift"]
+            swift = [r for r in beasts.owned_again(as_bot(self)) if r.get("kind") == "swift"]
             if not swift:
                 self.log(_("no Swift fusion beast on this character - walking on foot"), speak=True)
-            if npc:
-                self.travel(dst)
+            # the trip plans to the cell only when there is no NPC to go up to: the window's preview
+            # plans to the same goal (tripplan.go_goal, entrance_goal)
+            if getattr(self, "home_errand", False) and poisonmap.stays_out(as_bot(self), dst):
+                poisonmap.home_at_the_door(as_bot(self))    # (never into the poison for a message, as `come`)
+            elif npc:
+                self.travel(dst, tripplan.go_goal(cell, npc))
                 if self.approach(npc, cell) is None:
                     raise Stopped(_("couldn't get to {npc}", npc=npc))
                 self.log(_("arrived next to {npc}", npc=npc), speak=True)
                 if talk and not self.talk(npc, cell):
                     raise Stopped(_("couldn't talk to {npc}", npc=npc))
             else:
-                self.travel(dst, cell)
-                self.log(_("arrived on {map}", map=atlas.label(dst)), speak=True)
+                with zonewalk.aim(as_bot(self), dst, cell) as way:
+                    self.travel(dst, tripplan.go_goal(cell, npc))
+                if getattr(self, "home_errand", False) and poisonmap.stays_out(as_bot(self), dst):
+                    poisonmap.home_at_the_door(as_bot(self))     # (the talent went off on the way)
+                    return
+                said = way.line if way else ""          # (a cell in a zone: where we ended, and why)
+                self.log(said or _("arrived on {map}", map=atlas.label(dst)), speak=True)
         finally:
             self.walk_only = was
 
@@ -877,10 +932,10 @@ class TravelMixin(Parts):
         was = self.walk_only
         self.walk_only = True
         try:
-            if not [r for r in beasts.owned(as_bot(self)) if r.get("kind") == "swift"]:
+            if not [r for r in beasts.owned_again(as_bot(self)) if r.get("kind") == "swift"]:
                 self.log(_("no Swift fusion beast on this character - walking on foot"), speak=True)
-            mid = entry["map"]
-            self.travel(mid)
+            mid, goal = tripplan.entrance_goal(entry)       # (the map alone: the walk looks for the circle there)
+            self.travel(mid, goal)
             m = atlas.model(mid)
 
             circles: set[str] = set()   # other circles passed, named if none of them is this one

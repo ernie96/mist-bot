@@ -33,6 +33,20 @@ def test_only_plans_are_offered_and_the_last_choice_comes_first() -> None:
     assert default_plan({"autopilot_plan": "plan:margit"}, plans, "plan:turkey cave") == 1
     assert default_plan({"autopilot_plan": ""}, plans, "plan:margit") == 1       # the last run
     assert default_plan({"autopilot_plan": "plan:gone"}, plans, None) == 0
+    assert default_plan({"autopilot_plan": "plan:MARGIT"}, plans, "plan:turkey cave") == 1     # the same name in another case
+
+
+def test_a_day_names_a_plan_that_is_not_there_only_when_it_farms_with_one() -> None:
+    from unclefarmer.gui.autopilot import missing_plan
+    plans = [("plan", "Night"), ("plan", "Dawn")]
+    assert missing_plan({"autopilot_plan": "plan:Gone"}, plans) == "plan:Gone"
+    assert missing_plan({"autopilot_plan": "plan:Gone", "autopilot_farm": "plan"}, []) == "plan:Gone"
+    assert missing_plan({"autopilot_plan": "plan:Gone", "autopilot_farm": "best"}, plans) == ""   # farms on the best map
+    assert missing_plan({"autopilot_plan": "plan:night"}, plans) == ""                       # there, in another case
+    assert missing_plan({"autopilot_plan": "plan:Dawn"}, plans) == ""
+    assert missing_plan({"autopilot_plan": ""}, plans) == "" and missing_plan({}, plans) == ""     # names none
+    assert missing_plan({"autopilot_plan": "plan: "}, plans) == ""
+    assert missing_plan({"autopilot_plan": "script:Chores"}, plans) == ""                    # (not a plan: not this window's)
 
 
 def test_the_menu_entry_needs_a_game_a_plan_and_no_run() -> None:
@@ -95,6 +109,25 @@ def test_the_best_map_is_the_first_that_fits_the_level_now() -> None:
     assert mid == atlas.maps_for_level(40)[0][0] and "best map for level 40" in b.lines[0]
     with pytest.raises(script.Stopped):
         script.best_map(SheetBot(None))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("level", [5, 24, 100, 109])
+def test_the_best_map_is_never_the_games_test_map(level: int) -> None:
+    from unclefarmer import atlas
+    assert atlas.maps_for_level(level) == []        # no field fits: said, not walked to a map nobody can enter
+    with pytest.raises(script.Stopped, match=f"no farming map fits level {level}"):
+        script.best_map(SheetBot(level))  # type: ignore[arg-type]
+
+
+def test_the_best_map_is_a_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer import atlas
+    real = atlas.kind
+
+    def kind(mid: int | str) -> str | None:
+        return "dungeon" if int(mid) == 1531 else real(mid)
+    monkeypatch.setattr(atlas, "kind", kind)
+    with pytest.raises(script.Stopped, match="no farming map fits level 70"):
+        script.best_map(SheetBot(70))  # type: ignore[arg-type]
 
 
 def test_what_start_runs_for_each_choice() -> None:

@@ -11,7 +11,7 @@ import wx
 from .. import sounds
 from ..i18n import _
 from ..link import AgentLink, OpenLink
-from .common import labeled
+from .common import labeled, when_destroyed
 
 KEEP = 200
 
@@ -108,20 +108,20 @@ class LiveSoundsPanel(wx.Panel):
             "This tab does not change muting. Save changes on the Saved Sounds tab."))
         help_text.Wrap(620)
         box.Add(help_text, 0, wx.EXPAND | wx.BOTTOM, 8)
-        self.listening = wx.CheckBox(self, label=_("Listen for sounds"))
+        self.listening = wx.CheckBox(self, label=_("&Listen for sounds"))
         self.listening.SetValue(True)
         box.Add(self.listening, 0, wx.BOTTOM, 8)
         self.status = labeled(self, box, _("Status:"), lambda w: wx.TextCtrl(
             w, value=_("Connecting..."), style=wx.TE_READONLY | wx.TE_MULTILINE))
         self.events = labeled(self, box, _("Recent sound &requests (latest 200):"), lambda w: wx.ListBox(w), 1)
-        self.add_button = wx.Button(self, label=_("Add selected to Saved Sounds"))
+        self.add_button = wx.Button(self, label=_("&Add selected to Saved Sounds"))
         self.add_button.Disable()
         box.Add(self.add_button, 0, wx.TOP, 8)
         self.SetSizer(box)
         self.events.Bind(wx.EVT_LISTBOX, lambda e: self.add_button.Enable(not self.closed))
         self.add_button.Bind(wx.EVT_BUTTON, lambda e: self.add_selected())
         self.listening.Bind(wx.EVT_CHECKBOX, self.set_listening)
-        self.Bind(wx.EVT_WINDOW_DESTROY, self.on_destroy)
+        when_destroyed(self, self.finish)
         self.worker = SoundWorker(pid, self.enqueue)
         if start_worker:
             self.worker.start()
@@ -168,8 +168,3 @@ class LiveSoundsPanel(wx.Panel):
         if not self.closed:
             self.closed = True
             self.worker.stop()
-
-    def on_destroy(self, event: wx.WindowDestroyEvent) -> None:
-        if event.GetEventObject() is self:
-            self.finish()
-        event.Skip()

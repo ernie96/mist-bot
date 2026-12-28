@@ -43,13 +43,13 @@ class DungeonDialog(Dialog):
 
         panel, box = page(nb, _("Caves"))
         f = group(panel, box, _("The cave (a character goes into one cave a game day)"))
-        self.cave = f.choice(_("&Cave:"), [self.cave_line(x) for x in self.cave_keys],
+        self.cave = f.choice(_("C&ave:"), [self.cave_line(x) for x in self.cave_keys],
                              self.cave_keys.index(c["cave"]) if c["cave"] in self.cave_keys else 0)
         f.box.Add(wx.StaticText(f.parent, label=self.today_line()), 0, wx.TOP, CONTROL_GAP)
         f = group(panel, box, _("Inside"))
         self.patrol = f.choice(_("&Going round:"), [_(t) for _k, t in PATROL_LABELS],
                                [k for k, _t in PATROL_LABELS].index(c["patrol"]) if c["patrol"] in dungeon.PATROLS else 0)
-        self.pack = f.number(_("Use area &skills on this many monsters close together:"), c["pack"], 2, 6)
+        self.pack = f.number(_("Use area &skills that give no damage figure (Blizzard, Icicle) on this many monsters close together:"), c["pack"], 2, 6)
         self.move_shots = f.check(_("S&hoot while walking (a character that fights from afar)"),
                                   bool(c.get("move_shots", True)))
         known: list[dict[str, Any]] = self.p.get("pets") or []
@@ -77,7 +77,7 @@ class DungeonDialog(Dialog):
             if item and item not in names:
                 names.append(item)
             label = _(dungeon.SUPPLY_NAMES[kind])
-            first = _("Pet Rice Roll, or the pet food in Character, Settings") if kind == "pet_food" else auto
+            first = _("The character's usual pet food") if kind == "pet_food" else auto
             choice = f.choice(_("{what}:", what=label), [first] + names, names.index(item) + 1 if item else 0)
             count = f.number(_("{what}, at least:", what=label), int(row.get("min") or 0), 0, 9999)
             self.rows[kind] = (choice, count, names)
@@ -90,6 +90,10 @@ class DungeonDialog(Dialog):
         box.Add(wx.StaticText(panel, label=_(
             "The pet's rows count only with a pet ticked in Character, Settings, and the blue potions "
             "only for a character that uses MP. Between two caves the bot tops up again.")), 0, wx.TOP, 10)
+        box.Add(wx.StaticText(panel, label=_(
+            "Potions are bought only with the arnebia above the reserve of Character, Bag and supplies, "
+            "Supplies page. When that is why some are short, the bot says so, and the choice above decides "
+            "whether it goes anyway.")), 0, wx.TOP, 10)
 
         panel, box = page(nb, _("Where to end"))
         f = group(panel, box, _("When the last cave is done"))

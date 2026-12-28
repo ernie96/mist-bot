@@ -103,7 +103,7 @@ def test_scan_reads_the_character_and_its_setup(tmp_path: Path):
     assert out["beasts"] == [{"name": "Behemoth Beast", "kind": "swift", "speed": 2.6, "level": 40}]
     assert out["pets"] == ["Little Cat"]
     assert out["gear"] == ["Sword"]                     # only the equipped one
-    assert out["bag_gear"] == [{"name": "Shield", "enhanced": None}]
+    assert out["bag_gear"] == [{"name": "Shield", "enhanced": None, "quality": None}]
     assert out["game_options"] == {"swap_attack": True, "auto_lock_target": True,
                                    "skip_enemy_corpses": True}
 
@@ -120,8 +120,8 @@ def test_scan_bag_gear_requires_an_explicit_unequipped_state() -> None:
     answers = hunter_answers()
     answers["mem equipment"] = [
         {"name": "Sword", "uid": 20, "equipped": 1},
-        {"name": "Sword", "uid": 21, "equipped": 0, "p": 4},
-        {"name": "Helmet", "uid": 22, "equipped": 0, "enhanced": 5},
+        {"name": "Sword", "uid": 21, "equipped": 0, "p": 4, "o": 2},
+        {"name": "Helmet", "uid": 22, "equipped": 0, "enhanced": 5, "quality": 3},
         {"name": "Ring", "uid": 23, "equipped": 0},
         {"name": "Broken Boots", "uid": 24, "equipped": -1},
         {"name": "Unknown Amulet", "uid": 25},
@@ -130,8 +130,9 @@ def test_scan_bag_gear_requires_an_explicit_unequipped_state() -> None:
     ]
     out = scan.scan(FakeLink(answers))
     assert out["gear"] == ["Sword"]
-    assert out["bag_gear"] == [{"name": "Sword", "enhanced": 4}, {"name": "Helmet", "enhanced": 5},
-                               {"name": "Ring", "enhanced": None}]
+    assert out["bag_gear"] == [{"name": "Sword", "enhanced": 4, "quality": 2},
+                               {"name": "Helmet", "enhanced": 5, "quality": 3},
+                               {"name": "Ring", "enhanced": None, "quality": None}]
 
 
 def test_scan_of_a_game_that_will_not_answer():
@@ -224,3 +225,17 @@ def test_summary_reads_the_scan_back(monkeypatch: pytest.MonkeyPatch):
     assert "Quick phrases: shift+1 /6" in text and "empty:" in text
     assert "Fusion beasts: Behemoth Beast (swift, speed +2.6)" in text
     assert "Pets: Little Cat" in text
+
+
+# ---------------------------------------------------------------- an empty beast list
+@pytest.mark.parametrize("answer", [[], {"error": "busy"}])
+def test_a_beast_list_that_cant_be_read_is_asked_again(answer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scan.time, "sleep", stand_in(scan.time.sleep, lambda s: None))
+    answers = hunter_answers()
+    later = [answer, answers["mem beasts"]]
+
+    class Busy(FakeLink):
+        def json(self, line: str) -> Any:
+            return later.pop(0) if line == "mem beasts" else super().json(line)
+
+    assert [r["name"] for r in scan.scan(Busy(answers))["beasts"]] == ["Behemoth Beast"]

@@ -17,10 +17,11 @@ import wx
 from .. import settings, speech, stats
 from ..engine import bagcopy, bagrules, gearthrow
 from ..engine.town import shard_catalog
-from ..i18n import N_, _
-from .common import (CONTROL_GAP, ContextAction, Dialog, Form, Handler, buttons, enable_label, group, info, labeled, modal,
-                     ok_cancel, opens, page, pick, popup_actions, save_file, tabs)
+from ..i18n import N_, _, label_name
+from .common import (CONTROL_GAP, Dialog, Form, buttons, enable_label, group, info, labeled, modal,
+                     ok_cancel, opens, page, pick, save_file, tabs)
 from .copyfrom import CopyFromDialog, other_characters
+from .listgestures import Act, ListGestures
 
 SOURCE_LABELS = (("both", N_("Storehouse, then the shop")), ("storage", N_("Storehouse only")),
                  ("buy", N_("Shop only")), ("tell", N_("Don't refill, just tell me")))
@@ -33,23 +34,35 @@ COPY_PARTS = (("throw", N_("Throw-away list (shards and items)")), ("sell", N_("
               ("full", N_("Full bag and equipment by rarity")))
 LIST_NAMES = {"throw": N_("Throw-away list"), "sell": N_("Sell list"), "store": N_("Storehouse list"),
               "keep": N_("Keep list")}
+KEEP_MAX = 1_000_000_000        # the most the reserve field takes (the same in every window that has one)
+
+
+def _clamped(value: Any, default: int) -> int:
+    """The reserve as the field shows it: a whole number from 0 to KEEP_MAX, the default for anything else."""
+    try:
+        shown = default if isinstance(value, bool) else int(value)
+    except (TypeError, ValueError, OverflowError):
+        shown = default
+    return max(0, min(KEEP_MAX, shown))
 
 
 class SortLists:
     """Side-by-side lists, one per action; the player moves things between them.
 
-    Moving: the "Move to" buttons, or the context menu (Applications key) inside a list. The
-    focused list's selection moves to the next item, so a player can sort a list top to bottom
-    without leaving it.
+    Moving: the "Move to" entries of the context menu (Applications key or Shift+F10) inside a
+    list - there are no buttons - or Alt+Left and Alt+Right for the list beside it (the lists are
+    side by side, in that order). The focused list's selection moves to the next item, so a player
+    can sort a list top to bottom without leaving it.
     """
 
     def __init__(self, parent: wx.Window, sizer: wx.Sizer, columns: Sequence[tuple[str, str, str]], names: list[str],
                  action_of: Callable[[str], str], describe: Callable[[str], str],
                  on_move: Callable[[str, str], object], label: Callable[[str], str] | None = None,
-                 on_select: Callable[[], object] | None = None) -> None:
-        """columns: [(action, list label, button label)]. action_of(name) -> action now.
+                 on_select: Callable[[], object] | None = None, extra: Sequence[Act] = ()) -> None:
+        """columns: [(action, list label, "Move to" menu entry)]. action_of(name) -> action now.
         describe(name) -> the details line. on_move(name, action) records the move. label(name) ->
-        the list's text for it. on_select() is called when the selection or focused list changes."""
+        the list's text for it. on_select() is called when the selection or focused list changes.
+        extra: more actions of every list (the page's Add an item), first in each list's menu."""
         self.columns = columns
         self.label: Callable[[str], str] = label or (lambda n: n)
         self.on_select = on_select
@@ -60,6 +73,7 @@ class SortLists:
         self.lists: dict[str, wx.ListBox] = {}
         self.listed: dict[str, list[str]] = {}      # action -> the names its list shows, in order
         self.current = columns[0][0]
+        self.gestures: dict[str, ListGestures] = {}
         row = wx.BoxSizer(wx.HORIZONTAL)
         for action, title, _button in columns:
             col = wx.BoxSizer(wx.VERTICAL)
@@ -71,25 +85,36 @@ class SortLists:
         sizer.Add(row, 1, wx.EXPAND)
         self.details = labeled(parent, sizer, _("Details:"),
                                lambda w: wx.TextCtrl(w, style=wx.TE_READONLY | wx.TE_MULTILINE, size=wx.Size(-1, 48)))
+        for n, (action, _title, _button) in enumerate(columns):
+            self.gestures[action] = ListGestures(self.lists[action], self.actions(n, extra),
+                                                 size=lambda a=action: len(self.listed.get(a, [])))
         self.fill()
 
     def bind_list(self, lb: wx.ListBox, action: str) -> None:
-        """One list's events: focus and selection show its item, the context menu moves it."""
+        """One list's events: focus and selection show its item."""
         lb.Bind(wx.EVT_SET_FOCUS, lambda e: self.focused(e, action))
         lb.Bind(wx.EVT_LISTBOX, lambda e: self.show(action))
-        lb.Bind(wx.EVT_CONTEXT_MENU, lambda e: self.menu(action))
 
-    def mover(self, to: str) -> Handler:
-        """A Move to button's (or menu entry's) handler."""
-        return lambda e: self.move(to)
+    def actions(self, n: int, extra: Sequence[Act]) -> list[Act]:
+        """What the n-th list can do: move the item to each of the other lists (its menu entries; Alt+Left
+        and Alt+Right for the lists on either side), and the page's own actions."""
+        here = self.columns[n][0]
+        acts = list(extra)
+        for m, (to, _title, button) in enumerate(self.columns):
+            if m != n:
+                kind = "left" if m == n - 1 else "right" if m == n + 1 else ""
+                acts.append(Act(kind, button, lambda here=here, to=to: self.move_from(here, to)))
+        # at the ends of the row there is no list to go to: the key says so (it has no entry in the menu)
+        if n == 0:
+            acts.append(Act("left", _("Move to the list on the left"), lambda: None, can=lambda: False, menu=False))
+        if n == len(self.columns) - 1:
+            acts.append(Act("right", _("Move to the list on the right"), lambda: None, can=lambda: False, menu=False))
+        return acts
 
-    def menu(self, action: str) -> None:
-        """Offer moving the focused item without making a player tab through every target button."""
-        self.current = action
-        if not self.selected(action):
-            return
-        entries: list[ContextAction] = [(b, self.mover(a), True) for a, _l, b in self.columns if a != action]
-        popup_actions(self.lists[action], entries)
+    def move_from(self, here: str, to: str) -> None:
+        """Move the selected item of the list `here` to the list `to`."""
+        self.current = here
+        self.move(to)
 
     def focused(self, evt: wx.FocusEvent, action: str) -> None:
         self.current = action
@@ -133,8 +158,8 @@ class SortLists:
         self.fill(keep=pos)
         lb = self.lists[src]
         lb.SetFocus()
-        title = next(l for a, l, _b in self.columns if a == to).replace("&", "").rstrip(":")
-        speech.speak(_("{name} moved to {list}", name=name, list=title), interrupt=True)
+        title = label_name(next(l for a, l, _b in self.columns if a == to))
+        speech.answer(_("{name} moved to {list}", name=name, list=title), interrupt=True)
 
 
 def _as_offered(r: dict[str, Any]) -> tuple[str, Any, Any, str, bool]:
@@ -220,7 +245,13 @@ class BagManagerDialog(Dialog):
             self._list_new_names(theirs)
         if "supplies" in parts:
             self.set_supply()
-            self.supplies, added_n, same_n = bagcopy.copy_supplies(self.supplies, theirs.get("restock") or [], replace)
+            # a suggestion nobody ticked or changed is not a line of this character: it neither counts as "already
+            # there" nor stops their line coming in (it stays offered where theirs doesn't name the item)
+            offered = self.untouched_offers()
+            mine = [r for r in self.supplies if not any(r is o for o in offered)]
+            self.supplies, added_n, same_n = bagcopy.copy_supplies(mine, theirs.get("restock") or [], replace)
+            named = {str(r.get("item") or "").strip().lower() for r in self.supplies}
+            self.supplies += [o for o in offered if str(o.get("item") or "").strip().lower() not in named]
             lines.append(_("Supplies: {added} put in, {same} already there", added=added_n, same=same_n))
             self.show_supplies(0)
         if "full" in parts:
@@ -257,6 +288,11 @@ class BagManagerDialog(Dialog):
             known.add(key)
         self.shards.sort(key=str.lower)
         self.others.sort(key=str.lower)
+
+    def untouched_offers(self) -> list[dict[str, Any]]:
+        """The supply rows that are only suggestions: unticked and as they were offered."""
+        offered = {_as_offered(r) for r in self.offered}
+        return [r for r in self.supplies if _as_offered(r) in offered]
 
     # ------------------------------------------------------------ rules
     def action_of(self, name: str) -> str:
@@ -314,7 +350,7 @@ class BagManagerDialog(Dialog):
             ("sell", _("&Sell:"), _("Move to se&ll")),
             ("throw", _("Throw awa&y:"), _("Move to thro&w away")),
         ], self.others, self.action_of, self.describe, self.set_action, self.short_label,
-            lambda: self.show_leave())
+            lambda: self.show_leave(), extra=[Act("add", _("&Add an item"), lambda: self.add_item(), opens=True)])
         f = Form(panel)
         self.leave = f.number(_("Always leave this many in the &bag:"), 0, 0, 1000000)
         box.Add(f.grid, 0, wx.TOP, 10)
@@ -350,8 +386,18 @@ class BagManagerDialog(Dialog):
             else:
                 self.others.append(name)
                 self.others.sort(key=str.lower)
+        if name.lower() not in self.rules:
+            self.set_action(name, "keep")       # named by the player: a choice, saved like any other
         self.shard_lists.fill()
         self.item_lists.fill()
+        shard = stats.is_shard(name)
+        lists = self.shard_lists if shard else self.item_lists
+        action = self.action_of(name)
+        title = label_name(next((t for a, t, _b in lists.columns if a == action), ""))
+        # a shard goes to the Shards page, not the one the player is on: say so
+        said = (_("{name} added to {list} on the Shards page", name=name, list=title) if shard
+                else _("{name} added to {list}", name=name, list=title))
+        speech.answer(said, interrupt=True)
 
     # ------------------------------------------------------------ supplies
     def supplies_page(self, nb: wx.Notebook) -> None:
@@ -371,6 +417,21 @@ class BagManagerDialog(Dialog):
         self.source.Bind(wx.EVT_CHOICE, lambda e: self.set_supply())
         buttons(panel, box, (opens(_("&Add a supply")), lambda e: self.add_supply()),
                 (_("&Remove"), lambda e: self.remove_supply()))
+        # the keys and the menu every list has (a ticked box is Space's, as it always was; Enter stays the window's)
+        self.supply_gestures = ListGestures(self.supply_list, [
+            Act("add", _("&Add a supply"), lambda: self.add_supply(), opens=True),
+            Act("remove", _("&Remove"), lambda: self.remove_supply()),
+        ], size=lambda: len(self.supplies))
+        # the one number the tools read as well (profile gem_keep_arnebia): what the restock may spend on potions
+        # is what is above it. Its facts are in the group's title and the field's label, which a screen reader says.
+        shown = _clamped(self.p.get("gem_keep_arnebia"), settings.PROFILE_DEFAULTS["gem_keep_arnebia"])
+        keep = group(panel, box, _("Arnebia reserve: supply potions and the tools never spend below it, except "
+                                   "the Arnebia transfer, which has its own (a change counts from the next run)"))
+        self.keep_arnebia = keep.number(_("&Never spend arnebia below:"), shown, 0, KEEP_MAX)
+        self.keep_shown = shown            # what the field was opened with: saved only if it was changed
+        box.Add(wx.StaticText(panel, label=_("Potions are bought only with the arnebia above this amount: if it "
+                                             "isn't enough, the bot buys fewer or none, and says so.")),
+                0, wx.TOP, CONTROL_GAP)
 
     def supply_label(self, r: dict[str, Any]) -> str:
         src = dict(SOURCE_LABELS).get(bagrules.supply_rule(r), SOURCE_LABELS[0][1])
@@ -420,6 +481,15 @@ class BagManagerDialog(Dialog):
             if d.ShowModal() != wx.ID_OK or not d.GetValue().strip():
                 return
             name = d.GetValue().strip()
+        here = next((i for i, r in enumerate(self.supplies) if str(r.get("item") or "").strip().lower() == name.lower()),
+                    None)
+        if here is not None:
+            # one line for an item: the one there is, ticked as the player asked for it
+            self.supplies[here]["on"] = True
+            self.show_supplies(here)
+            self.supply_list.SetFocus()
+            speech.answer(_("{item} is already in the list", item=self.supplies[here].get("item", name)), interrupt=True)
+            return
         self.supplies.append(bagrules.new_supply(name))
         self.show_supplies(len(self.supplies) - 1)
         self.supply_list.SetFocus()
@@ -436,7 +506,8 @@ class BagManagerDialog(Dialog):
         panel, box = page(nb, _("Full bag"))
         p = self.p
         f = group(panel, box, _("Full bag"))
-        self.full_at = f.number(_("The bag is full at (% of its load):"), p.get("bag_full_at", 100), 30, 100)
+        self.full_at = f.number(_("The bag is full at (% of its load; crafting and gathering outside use it too):"),
+                                p.get("bag_full_at", 100), 30, 100)
         acts = [a for a, _l in FULL_LABELS]
         self.when_full = f.choice(_("&When the bag is full:"), [_(l) for _a, l in FULL_LABELS],
                                   pick(acts, p.get("when_bag_full", "stop")))
@@ -445,7 +516,7 @@ class BagManagerDialog(Dialog):
                 "perfect": _("&Perfect"), "rare": _("&Rare"), "legendary": _("&Legendary")}
         thrown = gearthrow.chosen(p)
         self.gear = {r: f.check(keys[r], r in thrown) for r in gearthrow.RARITIES}
-        self.gear_minutes = f.number(_("Every this many minutes of farmin&g, and when the bag is full:"),
+        self.gear_minutes = f.number(_("Every this many minutes, and when the ba&g is full:"),
                                      p.get("gear_throw_minutes", gearthrow.DEFAULT_MINUTES), 1, 600)
         self.gear_bonus = f.check(_("&Keep pieces with a bonus (\"plus\" in their details, the G key)"),
                                   p.get("gear_keep_bonus", True))
@@ -457,17 +528,19 @@ class BagManagerDialog(Dialog):
         self.set_leave()          # typed (not clicked) spin values are read from the controls
         self.set_supply()
         p = self.p
-        # a rule that only says "keep" with nothing to leave is the default: don't store it
-        p["bag_rules"] = {k: v for k, v in self.rules.items()
-                          if v.get("action") != "keep" or bagrules.suggest(k, k in self.hot)[0] != "keep"}
-        # an offered row left unticked and as it was offered is only a suggestion: not stored
-        offered = {_as_offered(r) for r in self.offered}
-        p["restock"] = [r for r in self.supplies if r.get("on", True)
-                        or (r.get("source") != "tell" and _as_offered(r) not in offered)]
+        # self.rules holds only what somebody chose (an item only shown in Keep has no entry), so all
+        # of it is stored: a "keep" rule is what a collection sale leaves alone (town.collection_left)
+        p["bag_rules"] = {k: dict(v) for k, v in self.rules.items()}
+        # an offered row left unticked and as it was offered is only a suggestion: not stored; every other line is,
+        # ticked or not (an unticked "just tell me" line is a line the player made)
+        offered = self.untouched_offers()
+        p["restock"] = [r for r in self.supplies if not any(r is o for o in offered)]
         p["bag_full_at"] = self.full_at.GetValue()
         p["when_bag_full"] = FULL_LABELS[max(0, self.when_full.GetSelection())][0]
         p["gear_throw"] = [r for r, c in self.gear.items() if c.GetValue()]
         p["gear_throw_minutes"] = self.gear_minutes.GetValue()
         p["gear_keep_bonus"] = self.gear_bonus.GetValue()
+        if self.keep_arnebia.GetValue() != self.keep_shown:      # a value that was not touched stays as the file has it
+            p["gem_keep_arnebia"] = self.keep_arnebia.GetValue()
         if save_file(self, settings.save_profile, self.character, p):
             self.EndModal(wx.ID_OK)

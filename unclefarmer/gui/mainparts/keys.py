@@ -72,6 +72,11 @@ def foreground_focus() -> ForegroundFocus | None:
     return ForegroundFocus(pid=pid, hwnd=hwnd, instance=process_instance(pid))
 
 
+def say_cannot_use(action_id: str) -> None:
+    """A key for an action whose entry is greyed out (a bot is running, no game is chosen...)."""
+    speech.speak(_("{action} can't be used now.", action=shortcuts.label(shortcuts.BY_ID[action_id])))
+
+
 def install_accelerators(frame: Any) -> None:
     """The window's accelerators for the actions whose keys work in Uncle Farmer only. A key that
     works from anywhere is a hotkey instead, which reaches this window too - unless another program
@@ -287,6 +292,7 @@ class KeysMixin(FrameParts):
     action_handlers: dict[str, Handler]      # action id -> what it does (the menus' own handlers)
     action_ids: dict[str, int]               # action id -> its command id (a menu item's, or its own)
     menu_bases: dict[str, tuple[wx.MenuItem, str]]   # action id -> its menu item and label without keys
+    action_copies: dict[str, list[tuple[wx.MenuItem, str]]]   # action id -> its entries in other menus, likewise
     hotkeys_refused: set[str]                # actions whose everywhere keys another program holds
     game_hotkeys: list[int]                  # the hotkeys held while a game is in front (IN_GAMES)
     game_keys_on: bool
@@ -400,6 +406,9 @@ class KeysMixin(FrameParts):
         self.shortcut_table = table
         for action_id, (item, base) in self.menu_bases.items():
             item.SetItemLabel(menu_label(self, action_id, base))
+        for action_id, copies in getattr(self, "action_copies", {}).items():
+            for entry, base in copies:
+                entry.SetItemLabel(menu_label(self, action_id, base))
         install_accelerators(self)
         self.register_hotkeys()
 
@@ -474,7 +483,7 @@ class KeysMixin(FrameParts):
         self.sync_action_menus()
         item = self.action_items.get(action_id)
         if item is not None and not item.IsEnabled():
-            speech.speak(_("{action} can't be used now.", action=shortcuts.label(shortcuts.BY_ID[action_id])))
+            say_cannot_use(action_id)
             return
         handler(None)
 

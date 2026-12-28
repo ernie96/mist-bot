@@ -22,9 +22,10 @@ import wx
 from pydantic import ValidationError
 
 from .. import (__version__, applog, chat, control, gameinstall, jsonio, messages, nearby, paths, schedule, settings,
-                silencer, speech, stats, updater)
-from ..engine import dungeon, logout, plan as plans, script
+                silencer, speech, stats, updater, webserver)
+from ..engine import dungeon, logout, lost, plan as plans, script, uses
 from ..errors import carry_on
+from ..i18n import _
 from ..link import AgentError, AgentLink, server_name
 from . import agentfix
 
@@ -40,7 +41,7 @@ CHECKABLE = {"gem_maker", "gem_breaker", "potion_maker", "enhance", "chores", "b
              "lose_xp", "buy_collection", "craft_equipment"}
 CHANNEL_NUMBERS = {"global": 0, "map": 1, "nearby": 2, "gang": 3, "team": 4, "international": 5,
                    "private_channel": 6}
-OFF_LIMITS = {"mcp_control", "mcp_raw_agent"}     # only the player changes who may control the bot
+OFF_LIMITS = {"mcp_control", "mcp_raw_agent", "mcp_web", "mcp_web_url", "mcp_web_port"}     # only the player changes who may control the bot
 # ... and, as upstream's MCP kept them out: where the game is started from (a program the bot runs)
 APP_OFF_LIMITS = OFF_LIMITS | {"game_folder"}
 CHARACTER_OFF_LIMITS = {"login_email"}            # the game account a character is logged in with
@@ -59,6 +60,8 @@ class RemoteControl:
         self.w = window
         self.halt = threading.Event()
         self.listener: Listener | None = None
+        self.web: webserver.WebServer | None = None
+        self.web_problem = ""           # why the network side isn't listening, for Settings
 
     # ---------------------------------------------------------------------------- the pipe
     def start(self) -> None:
@@ -71,6 +74,65 @@ class RemoteControl:
 
     def stop(self) -> None:
         self.halt.set()
+        self.stop_web()
+
+    # ---------------------------------------------------------------------------- over the network
+    def stop_web(self) -> None:
+        web, self.web = self.web, None
+        if web is not None:
+            web.stop()
+
+    def refresh_web(self) -> str:
+        """Listen for agents on the network as the settings say now. Returns why it couldn't, or ""."""
+        self.stop_web()
+        self.web_problem = ""
+        if not self.w.s.get("mcp_web"):
+            return ""
+        try:
+            base = webserver.clean_address(str(self.w.s.get("mcp_web_url") or ""))
+            self.web = webserver.start(base, int(self.w.s.get("mcp_web_port") or webserver.DEFAULT_PORT),
+                                       self.handle_web, self._signed_in)
+        except (OSError, OverflowError, ValueError) as e:
+            applog.write("control over the network: not listening: %s" % e)
+            self.web_problem = str(e)
+        return self.web_problem
+
+    def web_status(self) -> str:
+        """How it goes now, for Settings."""
+        if self.web_problem:
+            return _("Not listening: {why}", why=self.web_problem)
+        if self.web is None:
+            return _("Off.")
+        rows = self.web.access.connected()
+        if not rows:
+            return _("Listening. No agent is connected.")
+        return _("Listening. Connected: {agents}.", agents=", ".join(
+            _("{name} (since {date})", name=name, date=time.strftime("%Y-%m-%d", time.localtime(made))) for name, made in rows))
+
+    def _signed_in(self, name: str) -> None:
+        def tell() -> None:
+            if not self.w.destroyed:
+                text = _("{name} can now control Uncle Farmer.", name=name)
+                self.w.on_log(text)
+                self.w.say(text)
+        try:
+            wx.CallAfter(tell)
+        except RuntimeError:            # the app is closing
+            pass
+
+    def handle_web(self, tool: str, args: dict[str, Any], who: str) -> dict[str, Any]:
+        """A tool called by an agent on the network (who: the name it signed in with)."""
+        if not self.w.s.get("mcp_web"):
+            return {"ok": False, "text": control.WEB_NOT_ALLOWED}
+        args, refused = control.web_args(tool, args)
+        if refused:
+            return {"ok": False, "text": refused}
+        answer = self.do({"tool": tool, "args": args}, who)
+        data: Any = answer.get("data")
+        if tool == "get_character_settings" and jsonio.is_object(data) and jsonio.is_object(data.get("settings")):
+            kept = {k: v for k, v in data["settings"].items() if k not in CHARACTER_OFF_LIMITS}
+            answer = dict(answer, data=dict(data, settings=kept))       # the account's e-mail stays here
+        return answer
 
     def _listen(self, secret: bytes) -> None:
         try:
@@ -107,6 +169,10 @@ class RemoteControl:
                     else control.NOT_ALLOWED, "data": {"version": __version__}}
         if not self.w.s.get("mcp_control"):
             return {"ok": False, "text": control.NOT_ALLOWED}
+        return self.do(req, "another program")
+
+    def do(self, req: dict[str, Any], who: str) -> dict[str, Any]:
+        """A request that is allowed. who: whose it is, for the log."""
         if self.w.destroyed:
             return {"ok": False, "text": "Uncle Farmer is closing."}
         tool = control.BY_NAME.get(req["tool"])
@@ -132,7 +198,7 @@ class RemoteControl:
         except Exception as e:          # a tool's bug must not end the connection
             carry_on(e, "a control tool (%s)" % tool.name)
             return {"ok": False, "text": "%s failed: %s" % (tool.name, e)}
-        applog.write("control by another program: %s" % tool.name)
+        applog.write("control by %s: %s" % (who, tool.name))
         return {"ok": True, "text": text, "data": data}
 
     # ---------------------------------------------------------------------------- helpers
@@ -765,14 +831,15 @@ class RemoteControl:
         self.ui(self.w.sync_pause)
         return "Logging back in now.", None
 
-    def errand(self, pid: int, text: str, title: str, walk: bool, expect: str | None = None) -> None:
+    def errand(self, pid: int, text: str, title: str, walk: bool, expect: str | None = None,
+               into_zones: bool = False) -> None:
         """expect: the character the job was prepared for (its settings were read); it starts only
         while that one is logged in on the game (as upstream's run_errand)."""
         problem = script.check(text)
         if problem:
             raise ToolError(problem)
         self.need_idle(pid)
-        answer = self.ui(lambda: self.w.errand_on(pid, text, title, walk=walk, expect=expect))
+        answer = self.ui(lambda: self.w.errand_on(pid, text, title, walk=walk, expect=expect, into_zones=into_zones))
         if answer:
             raise ToolError(answer)
 
@@ -788,7 +855,10 @@ class RemoteControl:
             raise ToolError("This script spends, sells, throws away or sends (%s): it needs confirm=true. Ask the "
                             "player first." % ", ".join(risky))
         name = self.ui(self.w.character, pid)
-        self.errand(pid, text, title, walk=args.get("mode") == "errand", expect=name or None)
+        walk = args.get("mode") == "errand"
+        if args.get("into_danger_zones") and not walk:
+            raise ToolError("into_danger_zones is for mode=errand.")
+        self.errand(pid, text, title, walk=walk, expect=name or None, into_zones=bool(args.get("into_danger_zones")))
         return "Started %s on game %d. read_log or wait_for_run follow it." % (title, pid), {"pid": pid}
 
     def t_run_tool(self, args: dict[str, Any]) -> Result:
@@ -824,8 +894,8 @@ class RemoteControl:
         if action not in control.MARKET_ACTIONS:
             raise ToolError("action is scan, search, seller or buy.")
         if action == "buy":
-            if not args.get("item") or not args.get("count"):
-                raise ToolError("buy needs item and count (and max, the most a unit may cost).")
+            if not args.get("item") or not args.get("count") or not args.get("max"):
+                raise ToolError("buy needs item, count and max (the most a unit may cost).")
             if not args.get("check") and args.get("confirm") is not True:
                 raise ToolError("Buying spends gold coins: it needs confirm=true. Ask the player first.")
         text = self.market_line(action, args)
@@ -938,7 +1008,10 @@ class RemoteControl:
 
     def t_follow_player(self, args: dict[str, Any]) -> Result:
         pid = self.pid(args)
-        answer = self.ui(lambda: self.w.follow_for(pid, str(args["player"])))
+        name = str(args["player"]).strip()
+        if not name or '"' in name or not name.isprintable():      # (it goes into a script line)
+            raise ToolError("player is a player's name.")
+        answer = self.ui(lambda: self.w.follow_for(pid, name))
         return answer or "Following.", None
 
     def t_unfollow_player(self, args: dict[str, Any]) -> Result:
@@ -991,7 +1064,7 @@ class RemoteControl:
                 if place:
                     b.end_place = ("place", place[0], [place[1], place[2]])
                     done = Stopped("going back to where farming started, as the AI assistant asked")
-                elif b.go_home(tries=2):
+                elif b.go_home(tries=2):          # stone: asked
                     done = Stopped("went home as the AI assistant asked")
                 else:
                     b.log("The hearthstone didn't work.", speak=True)
@@ -1078,6 +1151,7 @@ class RemoteControl:
             keyboard.store(key, scope, name, layout, cls)
         except (ValidationError, ValueError) as e:
             raise ToolError("Not saved: %s" % e) from e
+        self.ui(self.w.restore_lost)        # made again: what its deletion had disabled is on again
         return "Saved keyboard profile %s (%s)." % (name, scope), None
 
     def t_delete_keyboard_profile(self, args: dict[str, Any]) -> Result:
@@ -1085,8 +1159,10 @@ class RemoteControl:
         key, p, scope, name, cls = self.keyboard_target(args)
         if not keyboard.saved_in(p, scope, name, cls):
             raise ToolError("No keyboard profile %s is saved for %s." % (name, scope))
+        named = self.ui(lambda: self.w.lost_found(uses.KEYBOARD, name, character=key, scope=scope, cls=cls))
         keyboard.store(key, scope, name, None, cls)
-        return "Deleted keyboard profile %s (%s)." % (name, scope), None
+        disabled = self.ui(self.w.lost_disable, uses.KEYBOARD, name, named)
+        return disabled or "Deleted keyboard profile %s (%s)." % (name, scope), None
 
     def t_team(self, args: dict[str, Any]) -> Result:
         from ..engine import team
@@ -1221,13 +1297,62 @@ class RemoteControl:
 
     def t_delete_plan(self, args: dict[str, Any]) -> Result:
         kind, name = self.item(str(args["name"]), str(args.get("type")))
+        named = self.ui(self.w.lost_found, kind, name)      # what names it: disabled after it is gone
         if kind == "plan":
             plans.delete(name)
         else:
             from .. import filelock
             filelock.delete(plans.script_path(name))
+        disabled = self.ui(self.w.lost_disable, kind, name, named)
         self.refresh_items()
-        return "Deleted %s %s." % (kind, name), None
+        return disabled or "Deleted %s %s." % (kind, name), None
+
+    # ------------------------------------------------------------ Run, Disabled items
+    @staticmethod
+    def disabled_id(entry: lost.Entry) -> str:
+        return "|".join((entry.where, entry.owner, entry.stage, entry.lost))
+
+    def disabled_entries(self) -> list[lost.Entry]:
+        return self.ui(lambda: list(lost.entries(self.w.lost_scheduler(), self.w.now())))
+
+    def t_disabled_items(self, args: dict[str, Any]) -> Result:
+        rows = [{"id": self.disabled_id(e), "disabled": e.group == 1, "text": e.line, "named": e.lost,
+                 "can_enable": e.group == 1 and e.back and not e.blocked, "can_keep": lost.can_keep(e),
+                 "choices": lost.choices(e)} for e in self.disabled_entries()]
+        return "%d disabled, %d still on that name something missing." % (
+            sum(1 for r in rows if r["disabled"]), sum(1 for r in rows if not r["disabled"])), rows
+
+    def t_repair_disabled_item(self, args: dict[str, Any]) -> Result:
+        entry = next((e for e in self.disabled_entries() if self.disabled_id(e) == str(args["id"])), None)
+        if entry is None:
+            raise ToolError("No disabled item has that id any more (disabled_items lists them).")
+        action, new = str(args["action"]), str(args.get("item") or "")
+        if action == "enable" and not (entry.group == 1 and entry.back and not entry.blocked):
+            raise ToolError("It can't be enabled again: what it named isn't there, or its day has passed. Choose "
+                            "another item for it.")
+        if action == "keep" and not lost.can_keep(entry):
+            raise ToolError("It has no switch of its own, so it can't be kept disabled.")
+        if action == "choose" and new not in lost.choices(entry):
+            raise ToolError("item is one of its choices (disabled_items lists them).")
+
+        def repair() -> lost.Back:
+            chosen, scheduler, now = [entry], self.w.lost_scheduler(), self.w.now()
+            if action == "enable":
+                return lost.turn_on(chosen, scheduler, now)
+            if action == "keep":
+                return lost.keep_off(chosen, scheduler, now)
+            return lost.repoint(chosen, new, scheduler, now)
+        back = self.ui(repair)
+        for line in back.lines:
+            applog.write(line)
+        self.ui(self.w.refresh_chain_rows)
+        self.refresh_items()
+        if back.failed:
+            raise ToolError(" ".join(back.failed))
+        if self.disabled_id(entry) in {self.disabled_id(e) for e in self.disabled_entries()}:
+            raise ToolError("Nothing changed: it is still in the list.")
+        return {"enable": "Enabled again.", "keep": "It stays disabled.",
+                "choose": "It now uses %s and is on." % new}[action], None
 
     def t_export_plan(self, args: dict[str, Any]) -> Result:
         name = self.item(str(args["name"]), "plan")[1]
@@ -1629,6 +1754,10 @@ class RemoteControl:
 
     def t_close_game(self, args: dict[str, Any]) -> Result:
         pid = self.pid(args)
+        if args.get("force"):               # a game that no longer answers: its program is ended, its run after it
+            left = gameinstall.close_games([pid], force=True)
+            self.ui(self.w.refresh_games)
+            return ("Game %d was closed by force." % pid) if not left else "Game %d didn't close." % pid, None
         if self.run_on(pid) is not None:
             self.ui(self.w.stop, pid)
             end = time.monotonic() + 60

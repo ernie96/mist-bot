@@ -4,16 +4,18 @@ and the updater."""
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 import wx
 
-from .. import __version__, applog, control, daily, gameinstall, i18n, paths, settings, updater
+from .. import (__version__, applog, control, daily, gameinstall, i18n, paths, settings, updater, webauth,
+                webserver)
 from ..engine import resume
 from ..i18n import _
 from . import agentfix
 from .common import (Dialog, ask, ask_ok, buttons, copy_text, enable_label, error, group, info, modal, ok_cancel, opens,
-                     page, tabs)
+                     page, show_control, tabs)
 
 SPEECH_MODES = settings.GAME_SPEECH_MODES
 AFTER = ("nothing", "close_game", "shutdown")
@@ -21,9 +23,12 @@ CHECK_UPDATES = wx.ID_HIGHEST + 41      # Updater tab, "Save and check for updat
 
 
 class SetupDialog(Dialog):
-    def __init__(self, parent: wx.Window, app_settings: dict[str, Any]) -> None:
+    def __init__(self, parent: wx.Window, app_settings: dict[str, Any],
+                 bots_running: Callable[[], bool] = lambda: False) -> None:
         super().__init__(parent, title=_("Settings"), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.s = app_settings
+        self.bots_running = bots_running        # asked when Install would close the games: runs start and end meanwhile
+        self.installed_folder = ""              # the folder Install put the agent in: Cancel doesn't undo that
         root = wx.BoxSizer(wx.VERTICAL)
         nb = tabs(self)
         self.game_page(nb)
@@ -76,6 +81,9 @@ class SetupDialog(Dialog):
         self.langs = i18n.languages()
         codes = [c for c, _n in self.langs]
         lang = self.s.get("language", "en")
+        if isinstance(lang, str) and lang and lang not in codes:       # a catalog that is gone: keep the saved code, don't switch to English
+            self.langs.append((lang, lang))
+            codes.append(lang)
         self.lang = f.choice(_("&Language:"), [n for _c, n in self.langs], codes.index(lang) if lang in codes else 0)
 
     def day_page(self, nb: wx.Notebook) -> None:
@@ -131,9 +139,9 @@ class SetupDialog(Dialog):
             lines=3)
         f = group(panel, box, _("Rotation"))
         self.log_mb = f.number(_("Start a new file after (MB, 0 = never):"),
-                               int(self.s.get("log_max_mb", applog.DEFAULT_MAX_MB) or 0), 0, 1000)
+                               applog.shown_megabytes(self.s.get("log_max_mb", applog.DEFAULT_MAX_MB)), 0, 1000)
         self.log_kept = f.number(_("Keep &old files:"),
-                                 int(self.s.get("log_backups", applog.DEFAULT_BACKUPS) or 1), 1, 50)
+                                 applog.shown_backups(self.s.get("log_backups", applog.DEFAULT_BACKUPS)), 1, 50)
         f.readonly(_("About:"), _(
             "A file that reaches the size above is kept as name.1, the older ones move to name.2 and "
             "so on, and the oldest is dropped. The day's run log is rotated the same way inside its day."),
@@ -154,6 +162,88 @@ class SetupDialog(Dialog):
             "programs of your own Windows account can connect. The instructions this button copies are what "
             "you paste into the assistant; they hold this copy's path. Raw agent commands let it press keys "
             "and type in the game, so leave that off unless you need it."), lines=5)
+        self.web_group(panel, box)
+
+    def web_group(self, panel: wx.Panel, box: wx.BoxSizer) -> None:
+        """AI agents that run somewhere else, through an https address (webserver.py): off by default."""
+        f = group(panel, box, _("AI agents on the internet (ChatGPT, Meta's Muse)"))
+        self.web = f.check(_("Let AI agents on the &internet control Uncle Farmer"), self.s.get("mcp_web", False))
+        self.web_url = f.text(_("&Web address (https):"), self.s.get("mcp_web_url", ""))
+        self.web_port = f.number(_("&Port on this computer:"), self.s.get("mcp_web_port") or webserver.DEFAULT_PORT,
+                                 1024, 65535)
+        buttons(f.parent, f.box, (_("&Find my Tailscale address"), self.on_find_address),
+                (_("Copy the &Tailscale command"), self.on_copy_command))
+        buttons(f.parent, f.box, (_("Copy setup instructions f&or the agent"), self.on_copy_web_setup),
+                (_("Copy the access &key"), self.on_copy_key), (_("&Disconnect every agent"), self.on_disconnect))
+        self.web_state = f.readonly(_("Status:"), self.web_status(), lines=3)
+        f.readonly(_("About:"), _(
+            "These agents don't run on your computer, so they need a web address that leads to it. Tailscale Funnel "
+            "gives you one. The command this tab copies starts it, and from then on anybody can reach that address. "
+            "Without your access key it does nothing for them. When an agent connects, a page opens in your browser "
+            "and asks for the key. Paste it only there or in the agent's own field for keys, never in a chat. "
+            "An agent that is connected can do what you can do here, except send raw agent commands and use files "
+            "on your computer. It works while Uncle Farmer is open."), lines=6)
+
+    def web_status(self) -> str:
+        """How listening for AI agents on the network goes now; the window knows."""
+        remote = getattr(self.GetParent(), "remote", None)
+        return remote.web_status() if remote is not None else ""
+
+    def _address(self) -> str | None:
+        """The web address as typed, tidied; None (and the player told) when it can't be one."""
+        try:
+            return webserver.clean_address(self.web_url.GetValue())
+        except ValueError:
+            show_control(self.web_url)
+            error(self, _("Type the web address that leads to this computer, such as https://mypc.example.ts.net, "
+                          "with nothing after the name."))
+            return None
+
+    def on_find_address(self, _evt: wx.Event) -> None:
+        with wx.BusyCursor():
+            found = webserver.tailscale_address()
+        if found is None:
+            info(self, _("Tailscale didn't give an address. Is it installed, running and signed in?"))
+            return
+        self.web_url.SetValue(found)
+        info(self, _("Your Tailscale address is {address}.", address=found))
+
+    def on_copy_command(self, _evt: wx.Event) -> None:
+        if copy_text("tailscale funnel --bg %d" % self.web_port.GetValue()):
+            info(self, _("Copied. Run it in a terminal. Tailscale may ask you to turn Funnel on in your browser first. "
+                         "To close the address again, run: {command}", command="tailscale funnel --https=443 off"))
+
+    def on_copy_web_setup(self, _evt: wx.Event) -> None:
+        address = self._address()
+        if address is None:
+            return
+        self.web_url.SetValue(address)
+        if copy_text(control.web_setup_prompt(address, self.web_port.GetValue())):
+            self.web.SetValue(True)
+            info(self, _("Copied, without the access key. Paste it into the AI agent. Press Save here first, so "
+                         "Uncle Farmer listens."))
+
+    def on_copy_key(self, _evt: wx.Event) -> None:
+        try:
+            key = webauth.shared().key
+        except OSError as e:
+            error(self, _("Couldn't save the access key: {err}", err=e))
+            return
+        if copy_text(key):
+            info(self, _("Copied the access key. Whoever has it can control Uncle Farmer: paste it only on the page "
+                         "that asks for it, or in the agent's own field for keys."))
+
+    def on_disconnect(self, _evt: wx.Event) -> None:
+        if not ask(self, _("Disconnect every AI agent on the internet? The access key changes too, so each has to "
+                           "connect again with the new one.")):
+            return
+        try:
+            webauth.shared().reset()
+        except OSError as e:
+            error(self, _("Couldn't save the access key: {err}", err=e))
+            return
+        self.web_state.ChangeValue(self.web_status())
+        info(self, _("Every agent is disconnected. This is done now: Cancel doesn't bring them back."))
 
     def on_copy_setup(self, _evt: wx.Event) -> None:
         self.mcp.SetValue(True)
@@ -206,10 +296,10 @@ class SetupDialog(Dialog):
 
     def valid(self) -> bool:
         if self.day_on.GetValue() and not daily.valid(self.day_at.GetValue()):
+            show_control(self.day_at)
             error(self, _("Enter the daily stop time as HH:MM, for example 04:50."))
-            self.day_at.SetFocus()
             return False
-        return True
+        return not self.web.GetValue() or self._address() is not None
 
     def on_ok(self, _evt: wx.Event) -> None:
         if self.valid():
@@ -223,11 +313,12 @@ class SetupDialog(Dialog):
             "missing": _("Not installed. Press Install, then restart the game."),
             "installed": _("Installed. If the game was running when you installed it, restart the game."),
             "other": _("An older Uncle Farmer agent is installed. Press Install to update it."),
+            "unreadable": agentfix.unreadable_text(),
         }.get(st, _("Mist World isn't in this folder. Choose the folder that has mw.exe."))
         if not os.path.exists(paths.AGENT_JAR):
             text += " " + _("The agent file is missing from Uncle Farmer's agent folder.")
         self.status.ChangeValue(text)
-        self.install_btn.Enable(st in ("missing", "other"))
+        self.install_btn.Enable(st in ("missing", "other") and os.path.isfile(paths.AGENT_JAR))
         self.remove_btn.Enable(st in ("installed", "other"))
 
     def on_browse(self, _evt: wx.Event) -> None:
@@ -237,25 +328,34 @@ class SetupDialog(Dialog):
                 self.folder.SetValue(d.GetPath())
 
     def on_find(self, _evt: wx.Event | None, quiet: bool = False) -> None:
-        found = gameinstall.running_game_folders()
+        found = gameinstall.running_game_folder()
         if found:
-            self.folder.SetValue(found[0])
+            self.folder.SetValue(found)
         elif not quiet:
             info(self, _("Mist World isn't running. Start it, or use Browse."))
 
     def on_install(self, _evt: wx.Event) -> None:
+        folder = self.folder.GetValue().strip()
         try:
-            gameinstall.install(self.folder.GetValue().strip())
+            gameinstall.install(folder)
         except OSError as e:
-            error(self, _("Couldn't change the game's settings: {err}", err=e))
+            error(self, agentfix.settings_error(e, folder))
+            self.refresh()          # the file may have changed before the failure
             return
+        self.installed_folder = folder
         self.refresh()
-        games = agentfix.running_pids()
+        games = agentfix.running_pids(folder)      # the games of this folder: another copy of the game keeps running
         if not games:
             info(self, _("Installed. Start Mist World: it loads the agent as it starts."))
             return
+        if self.bots_running():     # asked now: runs start and end while the dialog is open
+            info(self, _("Installed. The open games load the agent only when they start again, and a bot is "
+                         "running, so no game is closed. Stop the bot, then close and start Mist World yourself."))
+            return
         if ask_ok(self, _("Installed. The open games load the agent only when they start again.\n\nPress OK to "
-                          "close every Mist World window ({n} open) now, then start Mist World again.", n=len(games)),
+                          "close Mist World ({n} open) now, then start Mist World again. A game that can't be "
+                          "asked to close itself (it has no agent yet, or doesn't answer within 3 seconds) is "
+                          "ended at once.", n=len(games)),
                   _("Reinstall the agent")):
             agentfix.close_then(games, self._games_closed)
 
@@ -270,12 +370,17 @@ class SetupDialog(Dialog):
     def on_remove(self, _evt: wx.Event) -> None:
         if not ask(self, _("Remove the agent from the game? The bot won't work until you install it again.")):
             return
+        folder = self.folder.GetValue().strip()
         try:
-            gameinstall.uninstall(self.folder.GetValue().strip())
+            gameinstall.uninstall(folder)
         except OSError as e:
-            error(self, _("Couldn't change the game's settings: {err}", err=e))
+            error(self, agentfix.settings_error(e, folder))
+            self.refresh()
             return
+        if folder == self.installed_folder:
+            self.installed_folder = ""          # nothing is left there for Cancel to keep
         self.refresh()
+        info(self, _("The agent is removed from the game's settings. This is done now: Cancel doesn't bring it back."))
 
     def apply(self) -> None:
         self.s["game_folder"] = self.folder.GetValue().strip()
@@ -301,6 +406,12 @@ class SetupDialog(Dialog):
         self.s["log_backups"] = self.log_kept.GetValue()
         self.s["mcp_control"] = self.mcp.GetValue()
         self.s["mcp_raw_agent"] = self.mcp_raw.GetValue()
+        self.s["mcp_web"] = self.web.GetValue()
+        self.s["mcp_web_port"] = self.web_port.GetValue()
+        try:
+            self.s["mcp_web_url"] = webserver.clean_address(self.web_url.GetValue())
+        except ValueError:              # (on_ok lets this through only while the switch is off)
+            self.s["mcp_web_url"] = ""
         applog.configure(self.s)        # the new level and rotation apply to the next line
         t = self.day_at.GetValue().strip()
         # the default is kept as "follow the reset", so it moves if the computer's time zone does

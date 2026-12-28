@@ -45,14 +45,16 @@ import heapq
 import math
 import os
 import re
+import threading
 from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
 from typing import Any, Literal, TypeAlias, cast, overload
 
 import numpy as np
 
 
-from . import applog, atlas, jsonio as json, lru, paths
+from . import applog, atlas, datafile, jsonio as json, keepkeys, lru, paths
 from .atlaslib import Cell, MapModel, Point
+from .i18n import N_
 
 Leg = dict[str, Any]                 # one leg of a plan, shaped as the module notes say
 Row = dict[str, Any]                 # a row of the map data or transports.json
@@ -171,26 +173,25 @@ _transports: list[Row] | None = None
 def transports() -> list[Row]:
     global _transports
     if _transports is None:
-        path = os.path.join(paths.DATA, "transports.json")
-        found: list[Row] = []
-        if os.path.exists(path):
-            try:
-                with open(path, encoding="utf-8") as f:
-                    raw: object = json.load(f)
-            except (OSError, ValueError):
-                raw = {}
-            rows: object = raw.get("transports") if json.is_object(raw) else None
-            found = [r for r in rows if json.is_object(r)] if json.is_array(rows) else []
-            for i, t in enumerate(found):
-                t["id"] = i
+        # (no file: no rides; a broken one is said once in the log, as for every data file)
+        raw: dict[str, Any] = datafile.read_or("transports.json", dict, {}, absent_ok=True)
+        rows: object = raw.get("transports")
+        found: list[Row] = [r for r in rows if json.is_object(r)] if json.is_array(rows) else []
+        for i, t in enumerate(found):
+            t["id"] = i
         _transports = found
     return _transports
+
+
+_arrivals_lock = threading.RLock()      # the window's thread and the bot's both ask for ports
 
 
 def _ports(mid: int) -> list[Row]:
     m = atlas.maps().get(int(mid), {})
     if not m.get("_arrivals_done"):
-        _complete_arrivals(m)
+        with _arrivals_lock:
+            if not m.get("_arrivals_done"):         # (another thread may have finished it meanwhile)
+                _complete_arrivals(m)
     return m.get("ports", [])
 
 
@@ -198,9 +199,12 @@ def _complete_arrivals(m: Row) -> None:
     """Give each arrival of map m that has a point, but no port yet, its port and its routes to the
     map's other ports, worked out from the map model as the stored ones are (_steps_from). An
     arrival measured in the game is added to data/atlas.json as its marker, sources, point and
-    comp alone: the routes are never copied in by hand, so they can't go stale."""
-    m["_arrivals_done"] = True
-    ports: list[Row] = m.setdefault("ports", [])
+    comp alone: the routes are never copied in by hand, so they can't go stale.
+
+    The map's own lists are only replaced once all of it is worked out, and it is marked done last:
+    an error half way (a map the model can't read) leaves the map as it was, to be tried again."""
+    ports: list[Row] = list(m.get("ports", []))
+    routes: list[Row] = list(m.get("routes", []))
     have = {p.get("marker") for p in ports if p["kind"] == "arrival"}
     for a in m.get("arrivals", []):
         point = a.get("point")
@@ -215,11 +219,14 @@ def _complete_arrivals(m: Row) -> None:
                       "comp": a.get("comp", 0)})
         have.add(a.get("marker"))
         there = _steps_from(mid, cell, others)
-        routes: list[Row] = m.setdefault("routes", [])
         for k, pt in enumerate(others):
             back = _steps_from(mid, pt, [cell]).get(cell)
             if pt in there and back is not None:
                 routes.append({"a": n, "b": k, "steps": there[pt], "back_steps": back})
+    m["ports"] = ports              # ports first: a route is never seen before the port it names
+    if len(routes) != len(m.get("routes", [])):
+        m["routes"] = routes
+    m["_arrivals_done"] = True
 
 
 def _arrival_port(mid: int, marker: object) -> int | None:
@@ -336,16 +343,37 @@ def landings() -> dict[tuple[int, int], Point]:
 def _read_landings(where: str) -> dict[tuple[int, int], Point]:
     """The learned landings file as it is ({} when there is none yet). OSError when it can't be
     read, ValueError when it is broken: learn_landing() must not save over those as if empty."""
-    raw: object = json.read(where, {}, encoding="utf-8")
+    raw: object = json.read(where, {})
     if not json.is_object(raw):
         raise ValueError("%s isn't a JSON object" % where)
     found: dict[tuple[int, int], Point] = {}
     for k, v in raw.items():
-        parts = str(k).split("|")
-        if (len(parts) == 2 and all(p.lstrip("-").isdigit() for p in parts) and json.is_array(v)
-                and len(v) == 2 and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in v)):
-            found[(int(parts[0]), int(parts[1]))] = (int(v[0]), int(v[1]))
+        got = _landing_entry(k, v)
+        if got is not None:
+            found[got[0]] = got[1]
     return found
+
+
+def _landing_entry(k: object, v: object) -> tuple[tuple[int, int], Point] | None:
+    """One entry of the learned landings file as it reads: ((destination, marker), the cell), or None for an entry
+    that isn't a landing this version knows (a key of another shape, a value that isn't two numbers)."""
+    parts = str(k).split("|")
+    if (len(parts) == 2 and all(re.fullmatch(r"-?[0-9]+", p) for p in parts) and json.is_array(v)
+            and len(v) == 2 and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in v)):
+        return (int(parts[0]), int(parts[1])), (int(v[0]), int(v[1]))
+    return None
+
+
+def _unread_landings(where: str) -> dict[str, Any]:
+    """The entries of the learned landings file that this version doesn't read as landings, as they are (an entry
+    a newer version wrote): learn_landing() writes them back with the others, never losing them."""
+    try:
+        raw: object = keepkeys.patiently(lambda: json.read(where, {}))        # (waited for: a write without it loses them)
+    except (OSError, ValueError):
+        return {}
+    if not json.is_object(raw):
+        return {}
+    return {k: v for k, v in raw.items() if _landing_entry(k, v) is None}
 
 
 def landing(dest: int, marker: object) -> Point | None:
@@ -373,7 +401,7 @@ def unknown_landing(mid: int, exit_i: int) -> tuple[int, int] | None:
 def learn_landing(mid: int, exit_i: int, landed_map: int, cell: Sequence[float]) -> bool:
     """Remember where crossing exit exit_i of mid put us, when the map data doesn't say. True when
     that was new (the planner's graph is rebuilt with it)."""
-    global _static
+    global _static, _open
     key = unknown_landing(mid, exit_i)
     if key is None or key[0] != int(landed_map):
         return False
@@ -398,12 +426,16 @@ def learn_landing(mid: int, exit_i: int, landed_map: int, cell: Sequence[float])
         if on_file is not None:
             on_file.update(known)
             known.update(on_file)
+            body: dict[str, Any] = {"%d|%d" % k: list(v) for k, v in sorted(on_file.items())}
+            for name, value in _unread_landings(where).items():      # (what a newer version wrote: kept, after these)
+                body.setdefault(name, value)
             try:
-                json.save(where, {"%d|%d" % k: list(v) for k, v in sorted(on_file.items())})
+                json.save(where, body)
             except OSError as e:
                 applog.write("couldn't save %s, so the new landing is kept for this session only: %s" % (where, e),
                              "WARNING")
     _static = None
+    _open = None          # the open world is worked out from the same graph
     _plan_cache.clear()
     return True
 
@@ -451,6 +483,27 @@ def wrong_landing(mid: int, exit_i: int, landed_map: int, cell: Sequence[float])
     if math.hypot(p["x"] - at[0], p["y"] - at[1]) <= LANDING_SLACK:
         return None
     return (p["x"], p["y"]), _arrival_json(int(landed_map), marker, mid, at)
+
+
+def arrival_of(leg: Mapping[str, Any]) -> tuple[int, Point] | None:
+    """(map, cell) a leg puts us on, as far as the data or what was learned says: a stone's or a
+    skill's landing, an exit's arrival point. None for any other leg, and for an exit whose landing
+    isn't known."""
+    do, dest = leg.get("do"), leg.get("dest")
+    if dest is None:
+        return None
+    if do in ("item", "skill"):
+        x, y = leg["lands"]
+        return int(dest), (x, y)
+    if do != "exit":
+        return None
+    marker = atlas.maps()[int(leg["map"])]["exits"][int(leg["exit"])].get("marker")
+    k = _arrival_port(int(dest), marker)
+    if k is not None:
+        port = _ports(int(dest))[k]
+        return int(dest), (port["x"], port["y"])
+    seen = landing(int(dest), marker)
+    return None if seen is None else (int(dest), seen)
 
 
 def _static_graph() -> Graph:
@@ -709,14 +762,63 @@ def count_of(row: Row) -> int:
         return v
     if isinstance(v, float) and math.isfinite(v) and v.is_integer():
         return int(v)
-    if isinstance(v, str) and v.strip().isdigit():
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v.strip()):      # not "\u00b2": int() refuses it
         return int(v.strip())
     return 0
 
 
-def item_options(bag: Sequence[Row] | None, hearth_home: str | None = None, hearth_key: bool = False) -> list[ItemOption]:
-    """Travel items we could use right now: [(item, choose list, (map, x, y), cost)]."""
-    have: dict[str, int] = {str(r.get("name") or "").strip().lower(): count_of(r) for r in (bag or [])}
+HEARTHSTONE = "Hearthstone"       # the item's usual name; a profile may name it otherwise (hearthstone_item)
+
+
+def hearth_name(p: Mapping[str, Any] | None) -> str:
+    """The name the profile gives its hearthstone (Advanced, Other, "Hearthstone item"), else the usual one."""
+    return str((p or {}).get("hearthstone_item") or "").strip() or HEARTHSTONE
+
+
+# The Travel page's tick boxes that a route depends on, named once: the character window shows them
+# (_(BOX) where the box is built) and the walking window's route notes quote them, so the two always say
+# the same words. Mark-up and all; a note shows the text without its "&".
+WALK_FIRST_BOX = N_("&Walk whenever the maps connect on foot")
+CABLE_CARS_BOX = N_("Use &cable cars and teleport circles")
+AIRSHIPS_BOX = N_("Use &airships (they may cost Arnebia)")
+# The player's box (Advanced, Travel) that stones_allowed reads. The window shows this text and the bot quotes
+# it when it keeps the hearthstone back, so the two always say the same.
+STONES_BOX = N_("Use &teleport stones and the hearthstone from the bag in routes and when stuck")
+SKILLS_BOX = N_("Use the class's teleport &skill (Mage, Elf)")
+
+
+def stones_allowed(p: Mapping[str, Any] | None) -> bool:
+    """May the bot use the bag's teleport stones and the hearthstone on its own: in the routes it plans, as
+    the last way out of a stuck walk, and as its way out of a danger zone or Polson Wetland? The player's box
+    STONES_BOX (use_travel_items; off when a profile never had the key). The ONE place that reads it: unticked
+    means no stone there, whatever the situation.
+
+    What the player asks for by name is another choice and needs no box: ending a run on the hearthstone
+    (the plan's or script's end, "To end on a map without monsters, go home with the hearthstone first"), the flight at low HP, a script's
+    `hearthstone` and `use`, the `home` message. Any new use of a stone the player did not ask for by name
+    has to ask this first (tests/test_stone_callers.py keeps count)."""
+    return bool((p or {}).get("use_travel_items", False))
+
+
+def held(bag: Sequence[Row] | None) -> dict[str, int]:
+    """What a bag reading holds: {item name, lower case: how many}, the rows of one name added up (an
+    item can have two rows, restricted from trading and not) and a row with a broken count - or a row
+    that is no object - counted as none (count_of). The one reading of the bag's counts the planner
+    plans with and a route is told by."""
+    have: dict[str, int] = {}
+    for r in bag or []:
+        if not json.is_object(r):
+            continue
+        name = str(r.get("name") or "").strip().lower()
+        have[name] = have.get(name, 0) + max(0, count_of(r))
+    return have
+
+
+def item_options(bag: Sequence[Row] | None, hearth_home: str | None = None, hearth_key: bool = False,
+                 hearth_item: str = HEARTHSTONE) -> list[ItemOption]:
+    """Travel items we could use right now: [(item, choose list, (map, x, y), cost)]. hearth_item: the
+    name the character's hearthstone has in the bag (and in the leg that uses it)."""
+    have = held(bag)
     out: list[ItemOption] = []
     for item, choices in ITEMS.items():
         if have.get(item.lower(), 0) <= 0:
@@ -726,11 +828,23 @@ def item_options(bag: Sequence[Row] | None, hearth_home: str | None = None, hear
     if have.get("black gold teleportation stone", 0) > 0:
         for pick, land in BLACK_GOLD:
             out.append(("Black Gold Teleportation stone", [pick], land, TELEPORT + 50))
-    if hearth_home and (hearth_key or have.get("hearthstone", 0) > 0):
+    hearth_item = hearth_item.strip() or HEARTHSTONE
+    if hearth_home and (hearth_key or have.get(hearth_item.lower(), 0) > 0):
         sq = SQUARES.get(str(hearth_home).lower())
         if sq:
-            out.append(("Hearthstone", [], sq, HEARTH))
+            out.append((hearth_item, [], sq, HEARTH))
     return out
+
+
+def items_usable(bag: Sequence[Row] | None, hearth_home: str | None = None, hearth_key: bool = False,
+                 hearth_item: str = HEARTHSTONE) -> list[tuple[str, int]]:
+    """(item, how many) for each travel item a plan could use (item_options, so what is told is what is
+    planned with): the stones, then the hearthstone. The hearthstone on a key the bag doesn't hold counts 0."""
+    have = held(bag)
+    seen: dict[str, int] = {}
+    for item, _pick, _land, _cost in item_options(bag, hearth_home, hearth_key, hearth_item):
+        seen.setdefault(item, have.get(item.lower(), 0))
+    return list(seen.items())
 
 
 _steps_cache: dict[tuple[int, Cell, tuple[Cell, ...]], dict[Point, float]] = {}
@@ -785,20 +899,21 @@ PLAN_CACHE_MAX = 128
 def plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: Sequence[float] | None = None,
          transport: bool = True, avoid: Collection[Hashable] = (), vip: bool = False, bag: Sequence[Row] | None = None,
          hearth_home: str | None = None, hearth_key: bool = False, items: bool = True, team: bool = False, arnebia: int | None = None,
-         with_cost: Literal[False] = False, spells: Sequence[Spell] = ()) -> Plan: ...
+         with_cost: Literal[False] = False, spells: Sequence[Spell] = (), hearth_item: str = HEARTHSTONE) -> Plan: ...
 @overload
 def plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: Sequence[float] | None = None,
          transport: bool = True, avoid: Collection[Hashable] = (), vip: bool = False, bag: Sequence[Row] | None = None,
          hearth_home: str | None = None, hearth_key: bool = False, items: bool = True, team: bool = False, arnebia: int | None = None, *,
-         with_cost: Literal[True], spells: Sequence[Spell] = ()) -> CostedPlan: ...
+         with_cost: Literal[True], spells: Sequence[Spell] = (), hearth_item: str = HEARTHSTONE) -> CostedPlan: ...
 def plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: Sequence[float] | None = None,
          transport: bool = True, avoid: Collection[Hashable] = (), vip: bool = False, bag: Sequence[Row] | None = None,
          hearth_home: str | None = None, hearth_key: bool = False, items: bool = True, team: bool = False,
-         arnebia: int | None = None, with_cost: bool = False, spells: Sequence[Spell] = ()) -> Plan | CostedPlan:
+         arnebia: int | None = None, with_cost: bool = False, spells: Sequence[Spell] = (),
+         hearth_item: str = HEARTHSTONE) -> Plan | CostedPlan:
     """The legs from (here_map, here_cell) to goal_map (and goal_cell), or None if unreachable.
 
     bag: the bag rows ({"name", "count"}) so travel items can be used; hearth_home: the square the
-    hearthstone takes us to (learned); spells: the (teleport skill, place) pairs the character can
+    hearthstone takes us to (learned) and hearth_item the name it has in the bag; spells: the (teleport skill, place) pairs the character can
     cast to; avoid: transport ids, item names and spells that failed; arnebia:
     the arnebia on hand, so no ride is planned that the character can't pay for (None: not known,
     every ride counts as payable).
@@ -811,18 +926,83 @@ def plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: Se
         # a map the data doesn't have: no way to plan there (with or without a goal cell alike -
         # a goal cell used to reach the map model first and raise KeyError)
         return (None, None) if with_cost else None
-    have = frozenset(str(r.get("name") or "").strip().lower() for r in (bag or []) if count_of(r) > 0)
+    have = frozenset(name for name, n in held(bag).items() if n > 0)
     key = (here_map, (int(here_cell[0]), int(here_cell[1])), goal_map,
            (int(goal_cell[0]), int(goal_cell[1])) if goal_cell is not None else None,
            bool(transport), frozenset(avoid), bool(vip), have, hearth_home, bool(hearth_key),
            bool(items), bool(team), bool(with_cost), _fare_band(arnebia, vip), frozenset(spells),
-           _landings_path())     # the landings learned there (a test, or a moved profiles folder)
+           hearth_item, _landings_path())     # the landings learned there (a test, or a moved profiles folder)
     boxed = lru.get(_plan_cache, key)
     if boxed is None:
         boxed = (_plan(here_map, here_cell, goal_map, goal_cell, transport, avoid, vip, bag,
-                       hearth_home, hearth_key, items, team, with_cost, arnebia, spells),)
+                       hearth_home, hearth_key, items, team, with_cost, arnebia, spells, hearth_item),)
         lru.put(_plan_cache, key, boxed, PLAN_CACHE_MAX)
     return copy.deepcopy(boxed[0])
+
+
+@overload
+def plan_for_profile(p: Mapping[str, Any], here_map: int, here_cell: Sequence[float], goal_map: int,
+                     goal_cell: Sequence[float] | None = None, *, avoid: Collection[Hashable] = (),
+                     too_high: Collection[Hashable] = (), bag: Sequence[Row] | None = None,
+                     arnebia: int | None = None, spells: Sequence[Spell] = (), vip: bool | None = None,
+                     level: int = 0, with_cost: Literal[False] = False) -> Plan: ...
+@overload
+def plan_for_profile(p: Mapping[str, Any], here_map: int, here_cell: Sequence[float], goal_map: int,
+                     goal_cell: Sequence[float] | None = None, *, avoid: Collection[Hashable] = (),
+                     too_high: Collection[Hashable] = (), bag: Sequence[Row] | None = None,
+                     arnebia: int | None = None, spells: Sequence[Spell] = (), vip: bool | None = None,
+                     level: int = 0, with_cost: Literal[True]) -> CostedPlan: ...
+def plan_for_profile(p: Mapping[str, Any], here_map: int, here_cell: Sequence[float], goal_map: int,
+                     goal_cell: Sequence[float] | None = None, *, avoid: Collection[Hashable] = (),
+                     too_high: Collection[Hashable] = (), bag: Sequence[Row] | None = None,
+                     arnebia: int | None = None, spells: Sequence[Spell] = (), vip: bool | None = None,
+                     level: int = 0, with_cost: bool = False) -> Plan | CostedPlan:
+    """The way from here as a profile wants it planned: the one place that reads its travel settings,
+    for the bot's trips and for the walking window's "Show the route" alike. "Walk whenever the maps
+    connect on foot" first (no rides, no bag items; walking_first); else the rides its two switches
+    allow (ride_rules), VIP fares, the bag's stones and the hearthstone (under its name in the
+    profile) only when the stones box is ticked (stones_allowed). "Walk whenever the maps connect on
+    foot" only keeps the stones out of a plan that is found on foot: with no way on foot the plan goes
+    on to the rides and, the box ticked, the stones - unticked, never one. What the game says - the
+    bag, the Arnebia, the teleport skills, the rides that turned the character away - is the caller's
+    to give: engine/tripplan.py does it for every trip and for the preview of one, so the two plan
+    from the same inputs.
+
+    avoid: what failed this trip; too_high: rides that turned the character away for its level (they
+    are left out of the ride plan only); bag: the bag rows, read by the plan only with the stones
+    ticked; vip: None takes the profile's own (the bot passes it false once a free entry was refused);
+    level: the character's, when known, to leave out the rides that need a higher one;
+    with_cost: the plan comes as (legs, cost), (None, None) when there is no way (the town trips
+    choose the nearest NPC by it)."""
+    ask = cast("Callable[..., Any]", plan)
+    walked = walking_first(p, here_map, here_cell, goal_map, goal_cell, avoid=avoid, with_cost=with_cost)
+    if walked is not None:
+        return cast("Plan | CostedPlan", walked)
+    rides, off = ride_rules(p, level)
+    items = stones_allowed(p)
+    got: Plan | CostedPlan = ask(here_map, here_cell, goal_map, goal_cell, transport=rides,
+                                 avoid=set(avoid) | off | set(too_high),
+                                 vip=bool(p.get("vip", False)) if vip is None else vip,
+                                 bag=(bag or []) if items else [], hearth_home=p.get("hearth_home") or None,
+                                 hearth_key=bool(p.get("hearthstone_key")), items=items, arnebia=arnebia,
+                                 spells=spells, hearth_item=hearth_name(p), with_cost=with_cost)
+    return got
+
+
+def walking_first(p: Mapping[str, Any], here_map: int, here_cell: Sequence[float], goal_map: int,
+                  goal_cell: Sequence[float] | None = None, *, avoid: Collection[Hashable] = (),
+                  with_cost: bool = False) -> Plan | CostedPlan | None:
+    """The way on foot alone - no ride, no stone, no skill - when "Walk whenever the maps connect on
+    foot" is ticked and there is one; None when the box is unticked or the maps don't connect that
+    way (plan_for_profile goes on to the rides then). It starts plan_for_profile, and a route that
+    says what it counted asks it too: the plan came from here when this isn't None."""
+    if not p.get("prefer_walking", False):
+        return None
+    ask = cast("Callable[..., Any]", plan)
+    walked: Plan | CostedPlan = ask(here_map, here_cell, goal_map, goal_cell, transport=False, avoid=avoid,
+                                    bag=[], items=False, with_cost=with_cost)
+    found = (walked[0] if with_cost else walked) is not None        # type: ignore[index]
+    return walked if found else None
 
 
 def _fare_band(arnebia: int | None, vip: bool) -> tuple[int, ...] | None:
@@ -837,7 +1017,8 @@ def _fare_band(arnebia: int | None, vip: bool) -> tuple[int, ...] | None:
 def _plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: Sequence[float] | None = None,
           transport: bool = True, avoid: Collection[Hashable] = (), vip: bool = False, bag: Sequence[Row] | None = None,
           hearth_home: str | None = None, hearth_key: bool = False, items: bool = True, team: bool = False,
-          with_cost: bool = False, arnebia: int | None = None, spells: Sequence[Spell] = ()) -> Plan | CostedPlan:
+          with_cost: bool = False, arnebia: int | None = None, spells: Sequence[Spell] = (),
+          hearth_item: str = HEARTHSTONE) -> Plan | CostedPlan:
     if here_map == goal_map:
         return _same_map(here_map, here_cell, goal_cell, with_cost)
     g = _static_graph()
@@ -864,7 +1045,7 @@ def _plan(here_map: int, here_cell: Sequence[float], goal_map: int, goal_cell: S
     first = _walk_starts(here_map, here_cell, transport, avoid, team)
     item_edges: Graph = {}
     if items:
-        first += _item_starts(here_map, bag, hearth_home, hearth_key, avoid, item_edges)
+        first += _item_starts(here_map, bag, hearth_home, hearth_key, avoid, item_edges, hearth_item)
     if spells:
         first += _spell_starts(here_map, here_cell, spells, avoid, item_edges)
     at_goal = _goal_test(goal_map, goal_cell)
@@ -937,11 +1118,11 @@ def _walk_starts(here_map: int, here_cell: Sequence[float], transport: bool, avo
 
 
 def _item_starts(here_map: int, bag: Sequence[Row] | None, hearth_home: str | None, hearth_key: bool,
-                 avoid: Collection[Hashable], item_edges: Graph) -> list[Edge]:
+                 avoid: Collection[Hashable], item_edges: Graph, hearth_item: str = HEARTHSTONE) -> list[Edge]:
     """(cost, node, leg) for each travel item in the bag; item_edges gets the walks from where
     each lands to that map's ports."""
     first: list[Edge] = []
-    for item, pick, (lm, lx, ly), cost in item_options(bag, hearth_home, hearth_key):
+    for item, pick, (lm, lx, ly), cost in item_options(bag, hearth_home, hearth_key, hearth_item):
         if item in avoid or lm == here_map:
             continue
         node: Node = ("i", item, lm, lx, ly)
@@ -1081,7 +1262,8 @@ def describe(legs: list[dict[str, Any]]) -> list[str]:
         elif leg["do"] == "npc":
             how = {"cable_car": "cable car", "airship": "airship", "circle": "teleport circle",
                    "menu": "menu"}.get(leg["kind"], "NPC")
-            cost = " (%s arnebia)" % leg["cost"] if isinstance(leg.get("cost"), int) and leg["cost"] else ""
+            fare = isinstance(leg.get("cost"), int) and leg["cost"] and not leg.get("vip")     # a VIP rides free
+            cost = " (%s arnebia)" % leg["cost"] if fare else ""
             out.append("%s: %s with the %s to %s%s" % (atlas.label(leg["map"]), how, leg["npc"],
                                                        atlas.label(leg["dest"]), cost))
         elif leg["do"] == "item":

@@ -7,12 +7,12 @@ through self whatever part they live in.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from ... import atlas, gamekeys, jsonio
 from ...i18n import _
-from .. import combat, followopts, potions, repair, teamhunt
-from .base import (CONFIRM, RESPAWN, LosingFight, Respawned, Stopped, is_respawn_menu, potion_kind)
+from .. import combat, followopts, hazards, poisonmap, potions, repair, teamhunt, zonefarm
+from .base import (CONFIRM, RESPAWN, STOPPING, LosingFight, Respawned, Stopped, is_respawn_menu, potion_kind)
 from ...link import GameLink
 from .parts import as_bot, Parts
 
@@ -33,10 +33,13 @@ STARTUP_VITALS_WAIT = 3.0  # seconds to wait for the first async ask vitals repl
 
 class HealthMixin(Parts):
     POTIONS_LOW = 20      # warn once when this few are left
+    POTIONS_READ = 60.0      # seconds a reading of the hotkeys and potions stands
+    POTIONS_READ_LOW = 5.0   # ... with a potion stack at POTIONS_LOW or under
     agent_ask: bool = False
     agent_sheet: bool = False
     keys_to_fill: bool
     potion_slots: tuple[float, dict[str, tuple[str, str]], dict[str, str], dict[str, int]] | None
+    potion_held: set[str]        # every hotkey with something on it at the last reading (not only the first per item)
     _heals: bool
     _support_at: float
     _potions_stopped: bool
@@ -76,26 +79,59 @@ class HealthMixin(Parts):
         pet potion for us; with none on a hotkey, the strongest one in the bag. Slot keys come from
         input.ini (W_USE1..12 = 1..0 - =). A potion that isn't on a hotkey comes back as
         (None, name): look_after then uses it from the bag between fights, and keyslots.refill
-        puts it on an empty hotkey. A <kind>_key typed in an old profile still wins. Re-read every
-        minute, so a slot emptied or changed by hand is noticed."""
+        puts it on an empty hotkey. A <kind>_key typed in an old profile still wins, unless nothing
+        is left on it: the game then does nothing when it is pressed, so with "auto" the best other
+        one is drunk, said once. A named potion the bag has none of comes back as (None, None) - no
+        other potion is drunk in its place, and that is said once. The run stops when what is drunk
+        here runs out: the named potion, else every potion of the kind (watch_potions)."""
         want = (self.p.get(kind + "_potion") or "auto").strip()
         key = self.p.get(kind + "_key", "auto") or ""
-        if key != "auto":
-            return key, (None if want.lower() == "auto" else want)
-        now = self.clock.time()
-        cache = getattr(self, "potion_slots", None)
-        if not cache or now - cache[0] >= 60:
-            cache = self._read_potion_slots(cache)
-        if want.lower() == "auto":
+        named = want.lower() != "auto"
+        key_empty = key != "auto" and self._typed_key_empty(kind, key)
+        if key != "auto" and not key_empty:
+            return key, (want if named else None)
+        cache = self._potion_cache()
+        if not named:
             hit = cache[1].get(kind)
-            if hit or kind not in ("hp", "mp", "pet_hp", "pet_mp"):
-                return hit or (None, None)
-            return None, self.strongest_in_bag(kind, cache[3])
-        hit = cache[2].get(want.lower())
-        if hit:
+            if not hit and kind in ("hp", "mp", "pet_hp", "pet_mp"):
+                hit = None, self.strongest_in_bag(kind, cache[3])
+            hit_key, hit_name = hit or (None, None)
+            stood: set[str] = self.__dict__.setdefault("_stood_in", set[str]())
+            if not key_empty:
+                stood.discard(kind)
+            elif hit_name and kind not in stood:
+                stood.add(kind)
+                self.log(_("nothing is left on key {key} - drinking {other} instead", key=key, other=hit_name),
+                         speak=True)
+            return hit_key, hit_name
+        low = want.lower()
+        hit = cache[2].get(low)
+        gone: set[str] = self.__dict__.setdefault("_chosen_gone", set[str]())
+        if hit or cache[3].get(low):
+            gone.discard(kind)
             return hit, want
-        bag = cache[3]
-        return None, (want if bag.get(want.lower()) else None)
+        if cache[3] and kind not in gone:     # (a bag that couldn't be read is no reason to say so)
+            gone.add(kind)
+            self.log(_("{item} is used up - no other potion will be drunk in its place", item=want), speak=True)
+        return None, None
+
+    def _potion_cache(self) -> tuple[float, dict[str, tuple[str, str]], dict[str, str], dict[str, int]]:
+        """The hotkeys and the bag's potions, read once a minute - every few seconds while a stack
+        is low enough to be used up before the next reading."""
+        cache = getattr(self, "potion_slots", None)
+        if cache:
+            low = any(n <= self.POTIONS_LOW and potion_kind(name) for name, n in cache[3].items())
+            if self.clock.time() - cache[0] < (self.POTIONS_READ_LOW if low else self.POTIONS_READ):
+                return cache
+        return self._read_potion_slots(cache)
+
+    def _typed_key_empty(self, kind: str, key: str) -> bool:
+        """An old profile's typed potion key that has nothing left on it while the bag still holds a
+        potion of that kind: that key is then worth nothing."""
+        if key not in gamekeys.slot_key_list():
+            return False
+        cache = self._potion_cache()
+        return key not in getattr(self, "potion_held", set[str]()) and self.strongest_in_bag(kind, cache[3]) is not None
 
     def hotkey_of(self, name: str) -> str | None:
         """The key (1 .. =) of the hotkey slot holding this item, or None. Read with the potion
@@ -112,6 +148,7 @@ class HealthMixin(Parts):
         raw_rows = self._game.json("mem bagfull")
         found: dict[str, tuple[int, str, str]] = {}
         by_name: dict[str, str] = {}
+        held: set[str] = set()
         bag: dict[str, int] = {}
         if jsonio.is_object(raw_slots) and jsonio.is_array(raw_rows):
             slots = raw_slots
@@ -136,6 +173,7 @@ class HealthMixin(Parts):
                 if not r or not r.get("count") or not 0 <= i < len(keys):
                     continue
                 name = r["name"].lower()
+                held.add(keys[i])
                 by_name.setdefault(name, keys[i])    # any item: toolboxes are looked up here too
                 k = potion_kind(name)
                 if not k:
@@ -149,6 +187,7 @@ class HealthMixin(Parts):
                 self.log(_("{what} potion: {item} on key {key}", what=k.upper(), item=v[2], key=v[1]))
             if old:
                 self.potion_keys_lost(old[1], picked, bag)
+        self.potion_held = held
         self.potion_slots = (now, picked, by_name, bag)
         return self.potion_slots
 
@@ -183,24 +222,27 @@ class HealthMixin(Parts):
         return best.title()          # (the bag panel matches names in any case)
 
     def potion_stock(self, kind: str) -> int | None:
-        """How many potions of that kind ("hp", "mp") the bag holds, any size, from the last slot
+        """How many potions of that kind ("hp", "mp") the bag holds (just the potion the player named, when one is named), from the last slot
         reading (at most a minute old); None before the first reading."""
         cache = getattr(self, "potion_slots", None)
         if not cache:
             return None
+        want = str(self.p.get(kind + "_potion") or "auto").strip().lower()
+        if want != "auto":
+            # a potion the player named: running out of THAT one is running out (the stop, or the restock trip,
+            # follows), however many others of the kind the bag still holds
+            return cache[3].get(want, 0)
         return sum(n for name, n in cache[3].items() if potion_kind(name) == kind)
 
     def watch_potions(self, now: float) -> None:
         """Running out of potions ends the run instead of farming on without them: a melee class
         can drink one every half minute, and with none left the next pack kills it. A warning
         first, when few are left; at none, read the bag again a few seconds later to be sure, then
-        stop - the guard then defends and ends at the plan's end place. Potions the restock rules
-        top up are left to the restock trip; a class that heals itself only gets the warnings for
-        reds."""
+        stop - the guard then defends and ends at the plan's end place. Potions a restock trip of
+        this run can still bring (town.brings_potions) are left to it; a class that heals itself
+        only gets the warnings for reds."""
         if not self.p.get("stop_when_out_of_potions", True) or self._potions_stopped:
             return        # once: the guard's defend() and finish() run through here too
-        restock: list[dict[str, Any]] = self.p.get("restock") or []
-        restocked = {str(r.get("item") or "").lower() for r in restock}
         for kind, label in (("hp", _("red")), ("mp", _("blue"))):
             if kind == "mp" and not self.p.get("mp_use", True):
                 continue
@@ -215,10 +257,12 @@ class HealthMixin(Parts):
                     self._potions_warned.add(kind)
                     self.log(_("only {n} {kind} potions left", n=stock, kind=label), speak=True)
                 continue
-            if not had.get(kind) or any(potion_kind(str(n)) == kind for n in restocked):
-                continue      # never carried any (the start says so), or a restock trip brings more
+            if not had.get(kind):
+                continue      # never carried any (the start says so)
             if not self._fights_on():
                 continue      # a tool that stores or sells them, a walk, an errand: nothing to stop for
+            if self._restock_brings(kind):
+                continue      # a restock trip brings more
             since = self._potions_out.get(kind)
             if since is None:
                 self._potions_out[kind] = now
@@ -232,8 +276,16 @@ class HealthMixin(Parts):
                     self._potions_warned_out.add(kind)
                     self.log(_("no red potions left - healing with skills only"), speak=True)
                 continue
-            self._potions_stopped = True
-            raise Stopped(_("out of {kind} potions - stopping", kind=label), final=True)
+            self._stop_out_of(kind, label)
+
+    def _stop_out_of(self, kind: str, label: str) -> NoReturn:
+        """End the run for want of potions of that kind. When the arnebia reserve is what kept a
+        restock from refilling them, that is said first (once: the stop is once): the player can
+        change it, and a stop with no cause given reads as a fault."""
+        if self._reserve_blocks(kind):
+            self.log(_("{kind} potions can't be refilled: the arnebia reserve would be used", kind=label), speak=True)
+        self._potions_stopped = True
+        raise Stopped(_("out of {kind} potions - stopping", kind=label), final=True)
 
     def _fights_on(self) -> bool:
         """Does this run fight on, so that running out of potions must stop it? A farm (a dungeon too),
@@ -241,6 +293,23 @@ class HealthMixin(Parts):
         if getattr(self, "farm_filter", None) is not None:
             return True
         return bool(getattr(self, "following", None)) and not followopts.heal_only(as_bot(self))
+
+    def _restock_brings(self, kind: str) -> bool:
+        """A restock trip can still bring potions of that kind: only a farm makes them (not a
+        follow), never inside a dungeon, and only for a row that can get something."""
+        if getattr(self, "farm_filter", None) is None or getattr(self, "in_instance", False):
+            return False
+        from .. import town
+        return town.brings_potions(as_bot(self), kind)
+
+    def _reserve_blocks(self, kind: str) -> bool:
+        """The arnebia reserve is what keeps a restock from refilling potions of that kind. Asked on
+        the path _restock_brings takes - a farm, outside a dungeon - and no other: in a dungeon or a
+        follow no restock could have helped whatever the reserve is."""
+        if getattr(self, "farm_filter", None) is None or getattr(self, "in_instance", False):
+            return False
+        from .. import town
+        return town.reserve_blocks(as_bot(self), kind)
 
     def potion_plan(self, kind: str, top: float) -> tuple[float, float, dict[str, Any] | None]:
         """(drink below percent, seconds between, potion info or None) for "hp"/"mp": the profile's
@@ -370,7 +439,7 @@ class HealthMixin(Parts):
         """We are dead: answer the respawn menu the way the profile says, wait to be alive again,
         then raise Respawned so the farm starts over (travelling back if we are elsewhere).
         Resurrection Crystals are bag items, so only with use_resurrection_crystal (the player's
-        rule: no bag items unless allowed). Stops after max_deaths, so a map that is too hard
+        rule: no bag items unless allowed). Stops at the max_deaths-th death, so a map that is too hard
         doesn't kill us all night - but only once we are alive again in the city, never leaving
         the character dead where it fell. With stop_on_deaths off (or max_deaths 0) it never
         stops for deaths: it respawns and goes back every time.
@@ -385,9 +454,11 @@ class HealthMixin(Parts):
             self.log(_("died on {map} ({n} so far)", map=where, n=self.deaths),
                      speak=not getattr(self, "dying_on_purpose", False))
         self.let_go()
+        zone = hazards.died_inside(as_bot(self))     # (read where we fell, before anything moves)
+        poisoned = poisonmap.died(as_bot(self))      # (on a map poisoned all over, without the talent)
         following = getattr(self, "following", None)
         limit = self.p.get("max_deaths", 3) if self.p.get("stop_on_deaths", True) and not following else 0
-        last = bool(limit) and self.deaths > limit
+        last = bool(limit) and self.deaths >= limit
         order = self._respawn_order(last, bool(following))
         # The menu takes a moment to open after dying - after a game opened again or logged back
         # in, close to a minute (seen: 50 s).
@@ -401,6 +472,7 @@ class HealthMixin(Parts):
         assert top is not None
         if following:
             order = self._follower_order(following, where, order)
+        order = self._safe_order(order, zone, poisoned)
         for k in order:
             if self.find_entry(top, RESPAWN[k]) is None:
                 continue
@@ -438,6 +510,26 @@ class HealthMixin(Parts):
             order += ["city", "map"]
         else:
             order += ["map", "city"]
+        return order
+
+    @staticmethod
+    def _out_of_zone_order(order: list[str]) -> list[str]:
+        """Dead in a danger zone: everything as the player chose, except coming back on the spot, which
+        would stand us in it again (the map's start and the city are in no zone)."""
+        return [k for k in order if k != "crystal_spot"]
+
+    def _safe_order(self, order: list[str], zone: str | None, poisoned: bool) -> list[str]:
+        """The order without the ways back that would kill us again: on a map poisoned all over, the
+        city first (its start and every spot on it are poisoned); in a danger zone, not the spot.
+        Said aloud when it changes what the player chose."""
+        before = order[:1]
+        if poisoned:
+            order = ["city"] + [k for k in order if k not in ("city", "crystal_spot")]
+            self.log(_("died in {map}: coming back in the city, the whole map is poisoned",
+                       map=atlas.name(self.map_id())), speak=order[:1] != before)
+        elif zone:
+            order = self._out_of_zone_order(order)
+            self.log(_("died in {zone}: not coming back on the spot", zone=zone), speak=order[:1] != before)
         return order
 
     def _follower_order(self, leader: str, where: str, order: list[str]) -> list[str]:
@@ -540,6 +632,8 @@ class HealthMixin(Parts):
             return self.me().get("sheet")
         try:
             reply = self.a.send("ask sheet")
+        except STOPPING:
+            raise                  # a lost link is the run's to report, not "the agent can't"
         except Exception:      # an old fake link, or the game closing: the key is the way
             return False
         if reply == "error: too soon":
@@ -605,7 +699,9 @@ class HealthMixin(Parts):
         sb = self.skillbook
         dispels = sb is not None and sb.ok and any(sb.self_dispel(x) for x in sb.support_skills())
         pending_dispel = me is not None and self._dispel_vitals_due(me)
-        quiet = self.mp_share is not None and self.mp_share >= getattr(self, "mp_mark", 80.0) + 10
+        # (no MP reading at all, with "Use MP potions" off: nothing to watch but the debuffs)
+        quiet = (self.mp_share >= getattr(self, "mp_mark", 80.0) + 10 if self.mp_share is not None
+                 else not self.p.get("mp_use", True))
         quiet = quiet and not (dispels and (self.in_fight or pending_dispel)) and not self._mp_refresh_due()
         if self.agent_ask:
             every = ASK_QUIET if quiet else ASK_EVERY
@@ -634,6 +730,8 @@ class HealthMixin(Parts):
         the keys for the rest of the run."""
         try:
             reply = self.a.send("ask " + what)
+        except STOPPING:
+            raise                  # a lost link is the run's to report, not "the agent can't"
         except Exception:      # an old fake link, or the game closing: the key is the way
             return False
         if reply == "asked":
@@ -684,6 +782,14 @@ class HealthMixin(Parts):
             self._combat_vitals_armed = False
         return (not init_done or combat_active), (not init_done)
 
+    def _dispel_wanted(self) -> bool:
+        """The class has a dispel and the player lets it remove debuffs: the game's answer to a request for our
+        HP and MP is the only place a debuff shows, so the requests go on whether or not MP potions are used."""
+        if not self.p.get("use_dispel", True):
+            return False
+        sb = self.skillbook
+        return sb is not None and sb.ok and any(sb.self_dispel(x) for x in sb.support_skills())
+
     def _dispel_vitals_due(self, me: dict[str, Any]) -> bool:
         """True when a class with dispels has a live debuff or pending confirmation between fights."""
         if not self.p.get("use_dispel", True):
@@ -716,6 +822,9 @@ class HealthMixin(Parts):
         return self._mp_refresh_due()
 
     def _check_panic(self, share: float, now: float) -> None:
+        if hazards.leaving(self) or hazards.handed_over(self):
+            return               # walking out of a danger zone comes first: the rules apply again once out;
+                                 # a character left to the player there is theirs already: nothing to hand over
         p = self.p
         flee = share < p["panic_below"] and self.may_flee()
         if share < p["panic_below"] and (p.get("stop_on_panic", False) or flee):
@@ -724,8 +833,10 @@ class HealthMixin(Parts):
                 self.low_since = None
                 if flee:
                     raise LosingFight()
-                raise Stopped(_("HP stayed under {pct}% for {secs} seconds - stopping so you can take over",
-                                pct=p["panic_below"], secs=int(p["panic_after"])), final=True)
+                stop = Stopped(_("HP stayed under {pct}% for {secs} seconds - stopping so you can take over",
+                                 pct=p["panic_below"], secs=int(p["panic_after"])), final=True)
+                stop.stay = True       # it is for the player to take over: no end place, no After list, nothing closed
+                raise stop
         else:
             self.low_since = None
 
@@ -765,6 +876,9 @@ class HealthMixin(Parts):
             self.last_attacked = now
             self._attack_vitals_until = now + 4.0
         self.hp_seen = me.get("hp")
+        hazards.watch_hp(as_bot(self), me)      # (a big hit nobody cast near a danger zone)
+        zonefarm.watch(as_bot(self), me)        # (inside one: the protection, and a reason to leave)
+        poisonmap.watch(as_bot(self), me)       # (the same on a map poisoned all over)
 
         # Keep HP near full: drink as soon as one potion's worth is missing (potion_plan), as
         # often as the potion's cooldown allows.
@@ -780,7 +894,8 @@ class HealthMixin(Parts):
         # (HP is in the game's memory, MP the last reading) asks nothing, and runs as always.
         asking, in_startup = self._vitals_due(now)
         dispel_due = self._dispel_vitals_due(me)
-        if (p.get("mp_use", True) or dispel_due) and (asking or dispel_due or self._mp_check_due(p)):
+        if (p.get("mp_use", True) or dispel_due or self._dispel_wanted()) and (
+                asking or dispel_due or self._mp_check_due(p)):
             self.check_mp(now, me)
         self.watch_potions(now)
         if in_startup:
@@ -789,14 +904,16 @@ class HealthMixin(Parts):
         # The game's first "about to break" warning: one toolbox mends everything we wear.
         repair.check(as_bot(self))
 
-        if not self.requests.empty():
+        if not self.requests.empty() and not hazards.leaving(self):     # (after the walk out of a zone)
             self.run_requests()
 
         self._check_panic(share, now)
 
         for cond, message in self.watches:
             if cond():
-                raise Stopped(message, final=True)
+                rule = Stopped(message, final=True)
+                rule.plan_rule = True      # the plan's own end (a character chain may do it again later)
+                raise rule
         assert me is not None
         return me
 
@@ -890,13 +1007,13 @@ class HealthMixin(Parts):
         self.log(_("HP {pct}% - resting before the next fight", pct=int(share)))
         start = self.clock.time()
         end = start + 45
-        until = self.p.get("rest_until", 90)
+        until = combat.rest_goal(self.p)
         best = share
         while self.clock.time() < end:
             self.sleep(0.5)
             me = self.look_after()
             now = combat.hp_pct(me)
-            if now >= until or self.attackers():
+            if now >= until or self.attackers() or hazards.inside(as_bot(self)):
                 break
             best = max(best, now)
             # HP doesn't come back by standing still: only potions, heals and - for a class that

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from ..bot import Bot
     from ..combat import SkillBook
     from ..corpses import Harvest
+    from ..hazards import ZoneState
     from ..xpcard import Cards
     from ..kills import KillTracker
 
@@ -99,6 +100,8 @@ class Parts:
     said_no_mount: bool         # "attacked - staying on foot" said, until nothing attacks us
     said_no_vitality: bool
     dying_on_purpose: bool      # the XP loser's run (engine/xploss.py): deaths are not news
+    before_places: dict[str, Any] | None   # the Before farming list's steps (triggers.run_stage)
+    step_place: dict[str, Any] | None
     share_tried: int            # the half hour of the last secret room share try (engine/chores.py)
     trip_checked: float
     traveling: bool
@@ -118,6 +121,9 @@ class Parts:
     pet_hp_id: int | None       # the pet those readings are of
     pet_threat_until: float     # the pet counts as under attack until then (its HP fell fast)
     pet_suspects: set[int]      # monsters next to the pet while it is under attack
+    told_stale_zones: set[tuple[int, str]]
+    zone: ZoneState              # the danger zones: walking out, what was said (engine/hazards)
+    zone_held: dict[int, float]  # monsters held behind a danger zone: id -> until (fighting.targets)
     told_pet_threat: bool       # "our pet is losing HP fast" said, until the threat is over
     run_pets: list[str]         # with no pet ticked, the one a dungeon run looks after
     pets_for_run: list[str] | None   # Tools, Dungeons' pet for its run ([]: none), over the ticked ones
@@ -161,6 +167,9 @@ class Parts:
     restock_failed: dict[str, tuple[float, int]]   # item -> (when, arnebia then) of a trip that got none
     restock_town: int | None    # the one town (map) a restock trip does its errands in
     storehouse_lacks: set[str]  # items the storehouse showed none of (cleared when we store some)
+    reserve_told: set[str]      # what the arnebia reserve was said about this run (town._say_reserve): aloud once
+    restock_cut: set[str]       # items whose purchase the reserve cut down or refused in the restock under way
+    restock_unread: bool        # a shop found the bag unreadable: that trip is not noted as one that got none
     restocking: bool            # a restock is under way (its walks don't restock again)
     restock_looked: float       # when travel last looked at the restock rules
     on_farm_run: bool           # a farm run's travel: restock rules are looked at on the way
@@ -175,11 +184,14 @@ class Parts:
     away_reason: str | None     # why we left the farm's map ourselves (the bag trip), for the way back
     started: float
     resumed_at: float
-    pause_moves: int            # pauses the player moved us in (check): a walk plans again on a change
+    pause_moves: int            # moves not our walk's (in a pause, a `wait`...): a walk plans again
     daily_stop_at: float
     daily_reset: str
     daily_done: bool
+    day_pending: bool
     end_place: EndPlace
+    team_at_end: bool
+    check_only: bool
     in_instance: bool
     pack_min: int
     start_place: Where | None
@@ -216,8 +228,10 @@ class Parts:
     farm_filter: FarmFilter | None
     spot_no_go: list[tuple[float, float, float]]
     walk_only: bool
+    team_at_end: bool
     walk_left: float | None     # steps still to walk on this map, on a trip (beasts.RIDE_MIN)
     walk_target: tuple[int, tuple[int, int]] | None
+    walk_leaves: bool           # the walk under way heads out of the map (walk_to's map_change)
     skillbook: "SkillBook | None"
     mob_names: dict[int, str]
     counted: dict[int, float]
@@ -255,6 +269,7 @@ class Parts:
         def log(self, line: str, /, speak: bool = False) -> None: ...
         # reading.py
         def check(self) -> None: ...
+        def day_gate(self) -> None: ...
         def sleep(self, seconds: float) -> None: ...
         def timed(self, phase: str) -> AbstractContextManager[None]: ...
         def timing_report(self, final: bool = False) -> None: ...
@@ -324,7 +339,7 @@ class Parts:
                         result: str, seen: dict[str, Any] | None = None) -> None: ...
         def follows(self) -> bool: ...
         # dialogs.py
-        def close_dialogs(self) -> None: ...
+        def close_dialogs(self) -> bool: ...
         def clear_popups(self, force: bool = False) -> bool: ...
         def wait_dialog(self, seconds: float = 3.0, want_open: bool = True) -> dict[str, Any] | None: ...
         def wait_menu_change(self, before: dict[str, Any] | None, seconds: float = ...,
@@ -357,4 +372,5 @@ class Parts:
     def note_dialog(self, d: dict[str, Any], why: str, on_map: int | None = None) -> None: ...
     def refresh_sheet(self, force: bool = False) -> dict[str, Any] | None: ...
     def bag_rows(self) -> list[dict[str, Any]]: ...
+    def bag_items(self) -> list[dict[str, Any]]: ...
     def finish(self) -> None: ...

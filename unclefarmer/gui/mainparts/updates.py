@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import threading
+import time
+import traceback
 
 import wx
 
-from ... import __version__, applog, message, settings, updater
+from ... import __version__, applog, gameinstall, message, settings, updater
 from ...i18n import _
 from .. import agentfix
-from ..common import ask, ask_ok, error, info, save_file, show_text
+from ..common import ask, ask_ok, ask_warning, error, info, save_file, show_text
 from .base import FrameParts
 
 CHECK_EVERY_MS = 6 * 3600 * 1000   # while the window is open: a fix reaches a copy left open the same day
 OFFER_RETRY_MS = 60 * 1000         # a found update waits this long between tries while a bot runs or a dialog is up
+BOTS_STOP_WAIT = 60         # seconds the bots get to end before the update gives up
 
 
 class UpdatesMixin(FrameParts):
@@ -157,7 +160,7 @@ class UpdatesMixin(FrameParts):
         window must not freeze (a BusyCursor only hid that)."""
         if self.destroyed:
             return
-        self._append(_("Looking for a new version"), False)
+        self.say(_("Looking for a new version"))       # spoken: it answers the player's own key
         ch = updater.channel(self.s.get("update_channel"))
 
         def work() -> None:
@@ -241,22 +244,68 @@ class UpdatesMixin(FrameParts):
             return
         if self.updating:
             return
-        if self.runs:
-            error(self, _("Stop every running bot first, then update."))
+        if self.bots_going():           # a bot, a chain or a transfer: stopped, after a question, then it goes on
+            self._stop_bots_for_update(rel)
             return
+        self._close_games_then_download(rel)
+
+    def _stop_bots_for_update(self, rel: updater.Release) -> None:
+        """The update closes the games and replaces the exe under a bot: never silently. The player is
+        asked; on Yes every bot, chain, transfer and waiting run is stopped as Stop every bot does, and the
+        update goes on once they have ended (it gives up after a minute and says so)."""
+        if not ask_warning(self, _("A bot, a character chain or a transfer is going (or a run is waiting to carry "
+                                   "on). The update has to stop it first.\n\nStop everything and update?"),
+                           _("Update")):
+            updater.log("update to %s: the player kept the bots going" % rel["version"])
+            return
+        if not self.bots_going():       # everything ended while the question was open
+            self._close_games_then_download(rel)
+            return
+        self.updating = True            # no second update starts while this one waits
+        updater.log("update to %s: stopping every bot first" % rel["version"])
+        try:
+            self.stop_all()
+        except Exception:
+            updater.log(traceback.format_exc(), "ERROR")
+            self.updating = False
+            error(self, _("Couldn't stop the bots, so the update didn't start. Stop them, then update."))
+            return
+        self._wait_bots_stopped(rel, time.monotonic() + BOTS_STOP_WAIT)
+
+    def _wait_bots_stopped(self, rel: updater.Release, deadline: float) -> None:
+        if self.destroyed:
+            return
+        if not self.bots_going():
+            self.updating = False
+            self._close_games_then_download(rel)
+            return
+        if time.monotonic() >= deadline:
+            self.updating = False
+            updater.log("update to %s: the bots did not stop in %d seconds" % (rel["version"], BOTS_STOP_WAIT), "WARNING")
+            error(self, _("The bots didn't stop within {s} seconds, so the update didn't start. Stop them, then "
+                          "update.", s=BOTS_STOP_WAIT))
+            return
+        wx.CallLater(500, self._wait_bots_stopped, rel, deadline)
+
+    def _close_games_then_download(self, rel: updater.Release) -> None:
         games = agentfix.running_pids()
         if games:
             # An open game holds the agent file, which the update replaces: the games close first.
-            if not ask_ok(self, _("The update reinstalls Uncle Farmer's agent, which the open games have loaded, "
-                                  "so every Mist World window must close first.\n\nPress OK to close them ({n} "
-                                  "open) and update. Start Mist World again after the update.", n=len(games)),
-                          _("Update")):
+            if not ask_ok(self, self._close_games_question(len(games)), _("Update")):
                 return
             self.updating = True
             self.say(_("Closing every Mist World window for the update"))
             agentfix.close_then(games, lambda left: self._games_closed_for_update(rel, left))
             return
         self._download_update(rel)
+
+    @staticmethod
+    def _close_games_question(n: int) -> str:
+        return _("The update reinstalls Uncle Farmer's agent, which the open games have loaded, so every Mist World "
+                 "window must close first.\n\nPress OK to close them ({n} open) and update. A window that "
+                 "does not close by itself within {s} seconds, or that cannot be asked to close, is ended, so "
+                 "save what you need first. Start Mist World again after the update.", n=n,
+                 s=int(gameinstall.CLOSE_WAIT))
 
     def _games_closed_for_update(self, rel: updater.Release, left: list[int]) -> None:
         self.updating = False

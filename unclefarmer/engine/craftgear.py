@@ -42,6 +42,7 @@ from .. import jsonio as json
 from ..i18n import N_, _
 from . import bagrules, chores, crafting, gearthrow, menus, potionmaker, town, transfer
 from .bot import Bot, Stopped
+from .botparts.base import DayOver
 
 GANG_ROLE = "equipment_maker"
 EQUIPMENT_MAKER = ("Equipment Maker", (22, 93))      # the same cell in every gang base (seen 2026-12-01)
@@ -841,6 +842,11 @@ def _tidy(b: Bot, cfg: Mapping[str, Any], st: Run) -> None:
         b.log(_("tidying up after crafting failed: {why}", why=e), speak=True)
 
 
+def _asked(e: Stopped) -> bool:
+    """A player's private "home" or "come" (messages.py)."""
+    return bool(getattr(e, "asked", False) or getattr(e, "stay", False))
+
+
 def run(b: Bot, cfg: Mapping[str, Any], check_only: bool = False) -> None:
     """The list, top to bottom. cfg: config()."""
     lines = lines_of(cfg)
@@ -852,7 +858,7 @@ def run(b: Bot, cfg: Mapping[str, Any], check_only: bool = False) -> None:
         _check(b, cfg, book, where)
         return
     start = town.start_counts(b)
-    st = Run(where, int(b.p.get("gem_keep_arnebia", 20000)),
+    st = Run(where, town.arnebia_reserve(b),
              {k.lower(): v for k, v in start.items()} if start is not None else None)
     ended: BaseException | None = None
     try:
@@ -870,8 +876,9 @@ def run(b: Bot, cfg: Mapping[str, Any], check_only: bool = False) -> None:
         raise
     finally:
         try:
+            # the daily stop and a player's "home" or "come" are no trouble: what was made is put away
             calm = ended is None or (isinstance(ended, Stopped) and not isinstance(ended, Unsure)
-                                     and not getattr(ended, "final", False))
+                                     and (isinstance(ended, DayOver) or _asked(ended) or not ended.final))
             if calm and not b.stop_event.is_set():
                 _tidy(b, cfg, st)
         finally:

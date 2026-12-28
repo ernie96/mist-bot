@@ -8,7 +8,8 @@ import wx
 
 from .. import chat, chat_filters as filters
 from ..i18n import _
-from .common import CONTROL_GAP, Dialog, MARGIN, buttons, error, labeled, ok_cancel, opens, page, tabs
+from .common import CONTROL_GAP, Dialog, MARGIN, buttons, error, labeled, ok_cancel, opens, page, tabs, when_destroyed
+from .listgestures import Act, ListGestures
 
 
 def describe(rule: filters.Filter) -> str:
@@ -37,7 +38,7 @@ class FilterEditor(Dialog):
         self.case.SetValue(rule.case_sensitive if rule else True)
         box.Add(self.case, 0, wx.TOP, CONTROL_GAP)
         self.sample = labeled(self, box, _("Test &message:"), lambda w: wx.TextCtrl(w))
-        buttons(self, box, (_("&Test filter"), lambda e: self.test()))
+        buttons(self, box, (_("Test &filter"), lambda e: self.test()))
         self.result = wx.StaticText(self, label="")
         box.Add(self.result, 0, wx.TOP, CONTROL_GAP)
         root.Add(box, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, MARGIN)
@@ -89,8 +90,19 @@ class FilterManager(Dialog):
         self.rule_buttons = buttons(panel, body, (opens(_("&Add new filter")), lambda e: self.edit()),
                 (opens(_("&Edit filter")), lambda e: self.edit(self.selected())),
                 (_("&Delete filter"), lambda e: self.delete()),
-                (_("Enable/&disable filter"), lambda e: self.toggle()))
-        self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.edit(self.selected()))
+                (_("E&nable/disable filter"), lambda e: self.toggle()))
+        # the keys and the menu every list has: Enter (or a double click) edits, Delete deletes, Ctrl+Space turns a
+        # filter on or off, Ctrl+N adds one. The hidden messages list has Restore in its menu
+        self.gestures = ListGestures(self.list, [
+            Act("add", _("&Add new filter"), lambda: self.edit(), opens=True),
+            Act("edit", _("&Edit filter"), lambda: self.edit(self.selected()), opens=True),
+            Act("toggle", _("E&nable/disable filter"), lambda: self.toggle(),
+                state=lambda i: self.rules[i].enabled),
+            Act("remove", _("&Delete filter"), lambda: self.delete()),
+        ], size=lambda: len(self.rules))
+        self.hidden_gestures = ListGestures(self.messages, [
+            Act("", _("&Restore selected message"), lambda: self.restore_selected()),
+        ], size=lambda: len(self.hidden))
         self.status = wx.StaticText(self, label=_("Changes apply when you save."))
         box.Add(self.status, 0, wx.LEFT | wx.RIGHT | wx.TOP, MARGIN)
         ok_cancel(self, box, _("&Save"))
@@ -101,7 +113,7 @@ class FilterManager(Dialog):
         self.timer.Start(1000)
         # Cancel, Escape or the parent window closing destroy it without on_save: a running timer
         # would go on calling refresh_hidden on a window that is gone.
-        self.Bind(wx.EVT_WINDOW_DESTROY, lambda e: self.timer.Stop())
+        when_destroyed(self, self.timer.Stop)
         self.refresh()
 
     def Destroy(self) -> bool:  # noqa: N802 (wx's name)

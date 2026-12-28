@@ -17,6 +17,7 @@ from ..engine import craftgear as cg, gearthrow
 from ..i18n import _
 from .common import Form, buttons, group, labeled, page, tabs
 from .crafting import CHECK, START, ToolDialog
+from .listgestures import Act, ListGestures
 
 
 def grade_labels() -> list[str]:
@@ -58,6 +59,7 @@ def line_label(line: dict[str, Any]) -> str:
 
 class CraftGearDialog(ToolDialog):
     KEY = "craft_equipment"
+    shown = ""                  # the material whose price the price box shows
 
     def __init__(self, parent: wx.Window, character: str) -> None:
         super().__init__(parent, character, _("Craft equipment"))
@@ -81,6 +83,15 @@ class CraftGearDialog(ToolDialog):
         buttons(panel, box, (_("A&dd to the list"), self.on_add), (_("Change the &number"), self.on_count),
                 (_("Remo&ve"), self.on_remove), (_("Move &up"), lambda e: self.on_move(-1)),
                 (_("Move do&wn"), lambda e: self.on_move(1)), (_("Empty the l&ist"), self.on_clear))
+        # the keys and the menu every list has (Enter stays the window's own: the list has nothing to edit)
+        self.gestures = ListGestures(self.list, [
+            Act("add", _("A&dd to the list"), lambda: self.on_add()),
+            Act("", _("Change the &number"), lambda: self.on_count()),
+            Act("up", _("Move &up"), lambda: self.on_move(-1)),
+            Act("down", _("Move do&wn"), lambda: self.on_move(1)),
+            Act("remove", _("Remo&ve"), lambda: self.on_remove()),
+            Act("", _("Empty the l&ist"), lambda: self.on_clear(), needs_row=False, can=lambda: bool(self.lines)),
+        ], size=lambda: len(self.lines))
 
         panel, box = page(nb, _("Materials"))
         f = group(panel, box, _("Equipment Maker and spending"))
@@ -118,7 +129,7 @@ class CraftGearDialog(ToolDialog):
         self.level.Bind(wx.EVT_CHOICE, lambda e: self.fill_pieces())
         self.cls.Bind(wx.EVT_CHOICE, lambda e: self.fill_pieces())
         self.piece.Bind(wx.EVT_CHOICE, lambda e: self.fill_qualities())
-        self.material.Bind(wx.EVT_CHOICE, lambda e: self.show_price())
+        self.material.Bind(wx.EVT_CHOICE, lambda e: self.on_material())
         self.quality.Bind(wx.EVT_CHOICE, lambda e: self.show_needs())
         self.root.Add(nb, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 12)
         self.finish_layout()
@@ -181,7 +192,7 @@ class CraftGearDialog(ToolDialog):
         i = self.list.GetSelection()
         return i if 0 <= i < len(self.lines) else -1
 
-    def on_add(self, _evt: wx.Event) -> None:
+    def on_add(self, _evt: wx.Event | None = None) -> None:
         r = self.chosen_recipe()
         if r is None:
             return
@@ -189,13 +200,13 @@ class CraftGearDialog(ToolDialog):
                            "count": self.count.GetValue(), "id": r.id})
         self.show_lines(len(self.lines) - 1)
 
-    def on_count(self, _evt: wx.Event) -> None:
+    def on_count(self, _evt: wx.Event | None = None) -> None:
         i = self.selected()
         if i >= 0:
             self.lines[i]["count"] = self.count.GetValue()
             self.show_lines(i)
 
-    def on_remove(self, _evt: wx.Event) -> None:
+    def on_remove(self, _evt: wx.Event | None = None) -> None:
         i = self.selected()
         if i >= 0:
             del self.lines[i]
@@ -208,7 +219,7 @@ class CraftGearDialog(ToolDialog):
             self.lines[i], self.lines[j] = self.lines[j], self.lines[i]
             self.show_lines(j)
 
-    def on_clear(self, _evt: wx.Event) -> None:
+    def on_clear(self, _evt: wx.Event | None = None) -> None:
         if self.lines and wx.MessageBox(_("Take every piece off the list?"), _("Craft equipment"),
                                         wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) == wx.YES:
             self.lines = []
@@ -226,8 +237,23 @@ class CraftGearDialog(ToolDialog):
                     out.append(m)
         return out
 
+    def materials_to_buy(self) -> list[str]:
+        """The materials the list still lacks in the bag (from the last scan; a line of "as many as it can" always
+        lacks): only those can be bought, so only those need a most price."""
+        need: dict[str, int | None] = {}
+        for line in self.lines:
+            r = cg.find(self.book, line)
+            if r is None:
+                continue
+            n = cg.count_of(line)
+            for m, k in r.needs.items():
+                have = need.get(m, 0)
+                need[m] = None if (have is None or n == 0) else have + k * n
+        return [m for m, k in need.items() if k is None or k > self.bag_count(m)]
+
     def fill_materials(self) -> None:
         was = self.chosen_material()
+        self.keep_typed_for(was)            # the list is rebuilt: a price typed and not set stays with its material
         mats = self.materials()
         self.material.Set(mats)
         if mats:
@@ -239,12 +265,29 @@ class CraftGearDialog(ToolDialog):
         return self.material.GetString(i) if 0 <= i < self.material.GetCount() else ""
 
     def show_price(self) -> None:
-        self.price.SetValue(self.prices.get(self.chosen_material(), 0))
+        self.shown = self.chosen_material()
+        self.price.SetValue(self.prices.get(self.shown, 0))
+
+    def on_material(self) -> None:
+        """Another material chosen: a price typed for the one the box showed, and not set, stays with it."""
+        self.keep_typed_for(self.shown)
+        self.show_price()
+
+    def keep_typed_for(self, material: str) -> None:
+        """A price typed in the box for this material and not set is kept (0 never takes a limit off)."""
+        typed = self.price.GetValue()
+        if material and typed and typed != self.prices.get(material, 0):
+            self.prices[material] = typed
+            self.show_prices()
 
     def show_prices(self) -> None:
         self.price_list.Set([_("{item}: {n} gold coins", item=m, n=n) for m, n in sorted(self.prices.items())])
 
     def on_price(self, _evt: wx.Event) -> None:
+        self.keep_typed_price()
+
+    def keep_typed_price(self) -> None:
+        """The price in the box becomes the chosen material's (0: none), as "Set that price" does."""
         m = self.chosen_material()
         if not m:
             return
@@ -259,6 +302,7 @@ class CraftGearDialog(ToolDialog):
         return [g for i, g in enumerate(gearthrow.RARITIES) if ctrl.IsChecked(i)]
 
     def settings_now(self) -> dict[str, Any]:
+        self.keep_typed_for(self.chosen_material())         # typed and not set: it still counts
         return {"lines": [dict(x) for x in self.lines], "storage": self.storage.GetValue(), "buy": self.buy.GetValue(),
                 "gold_cap": self.gold_cap.GetValue(), "prices": dict(self.prices), "throw": self.grades(self.throw),
                 "keep_bonus": self.keep_bonus.GetValue(), "store": self.store.GetValue(),
@@ -274,9 +318,11 @@ class CraftGearDialog(ToolDialog):
             wx.MessageBox(_("Add at least one piece to the list."), _("Craft equipment"),
                           wx.OK | wx.ICON_INFORMATION, self)
             return
-        if code == START and now["buy"] and not now["prices"] \
-                and wx.MessageBox(_("No most price is set for any material, so the market's cheapest lots are bought "
-                                    "at any price. Go on?"), _("Craft equipment"),
+        priced = {cg.squeeze(m).lower() for m, n in now["prices"].items() if n}      # as the run matches them
+        unpriced = [m for m in self.materials_to_buy() if cg.squeeze(m).lower() not in priced]
+        if code == START and now["buy"] and unpriced \
+                and wx.MessageBox(_("No most price is set for {items}, so the market's cheapest lots of these are "
+                                    "bought at any price. Go on?", items=", ".join(unpriced)), _("Craft equipment"),
                                   wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES:
             return
         super().done(code)

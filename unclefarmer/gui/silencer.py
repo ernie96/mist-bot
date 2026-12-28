@@ -7,10 +7,11 @@ from typing import Any
 
 import wx
 
-from .. import silencer
-from ..i18n import _
+from .. import numerals, silencer, speech
+from ..i18n import _, label_name
 from ..link import AgentLink
-from .common import CONTROL_GAP, Dialog, MARGIN, SECTION_GAP, labeled, modal
+from .common import CONTROL_GAP, Dialog, MARGIN, SECTION_GAP, labeled, modal, when_destroyed
+from .listgestures import Act, ListGestures
 
 
 class SilencerDialog(Dialog):
@@ -22,23 +23,27 @@ class SilencerDialog(Dialog):
         self.on_closed = on_closed
         self.closed = False
         self.saving = False
+        self.deferred = False      # saved, but a script holds the game's mute list: the rules go in when it ends
         self.known: set[int] = set()
+        self.read = False          # the available sound IDs have been read (found or not)
         self.rows: list[dict[str, Any]] = []
         self.ids: dict[bool, list[int]] = {False: [], True: []}
         load_error = ""
         try:
-            self.rows = [dict(row) for row in silencer.load()]
-        except (OSError, ValueError, RuntimeError) as e:
-            load_error = str(e)
+            self.rows = [dict(row) for row in silencer.load(strict=True)]
+        except OSError as e:
+            load_error = _("The saved sound list could not be read, so it is left as it is: {error}", error=e)
+        except (ValueError, RuntimeError) as e:
+            load_error = _("The saved sound list is not valid, so it is left as it is. Correct or remove "
+                           "sound_silencer in settings.json: {error}", error=e)
         panel = wx.Panel(self)
         box = wx.BoxSizer(wx.VERTICAL)
         self.entry = labeled(panel, box, _("Sound &ID:"), lambda w: wx.TextCtrl(w, style=wx.TE_PROCESS_ENTER))
         self.add_button = wx.Button(panel, label=_("&Add"))
         box.Add(self.add_button, 0, wx.TOP | wx.BOTTOM, 8)
         self.lists: dict[bool, wx.ListBox] = {}
-        for muted, label in ((False, _("&Sounds:")), (True, _("&Muted Sounds:"))):
+        for muted, label in ((False, _("S&ounds:")), (True, _("&Muted Sounds:"))):
             control = labeled(panel, box, label, lambda w: wx.ListBox(w, style=wx.LB_SINGLE), 1)
-            control.Bind(wx.EVT_CONTEXT_MENU, lambda e, muted=muted: self.context_menu(e, muted))
             self.lists[muted] = control
         self.status = labeled(panel, box, _("Status:"), lambda w: wx.TextCtrl(
             w, value=load_error or _("Reading available sound IDs..."), style=wx.TE_READONLY | wx.TE_MULTILINE))
@@ -58,8 +63,13 @@ class SilencerDialog(Dialog):
         self.entry.Bind(wx.EVT_TEXT_ENTER, lambda e: self.add())
         self.save_button.Bind(wx.EVT_BUTTON, lambda e: self.save())
         self.close_button.Bind(wx.EVT_BUTTON, lambda e: self.Close())
+        # the keys and the menu every list has; Enter, Delete and F2 with Ctrl, Alt or Shift held are left to the
+        # list here (they always were)
+        self.gestures = {muted: ListGestures(control, self.actions(muted), size=lambda muted=muted: len(self.ids[muted]),
+                                             strict=True)
+                         for muted, control in self.lists.items()}
         self.Bind(wx.EVT_CLOSE, self.on_close)
-        self.Bind(wx.EVT_WINDOW_DESTROY, self.on_destroy)
+        when_destroyed(self, self.finish)
         self.SetAcceleratorTable(wx.AcceleratorTable([(wx.ACCEL_NORMAL, wx.WXK_ESCAPE, wx.ID_CLOSE)]))
         self.Bind(wx.EVT_MENU, lambda e: self.Close(), id=wx.ID_CLOSE)
         self.add_button.Disable()
@@ -67,6 +77,8 @@ class SilencerDialog(Dialog):
         self.save_button.Enable(not self.load_failed)
         self.refresh_lists()
         self.entry.SetFocus()
+        if load_error:
+            speech.speak(load_error)     # the status field has no focus: the screen reader wouldn't say it
         if start_discovery:
             threading.Thread(target=self.discover, name="sound-ids", daemon=True).start()
 
@@ -84,6 +96,7 @@ class SilencerDialog(Dialog):
         if self.closed:
             return
         self.known = known
+        self.read = True
         self.add_button.Enable(bool(known) and not self.saving and not self.load_failed)
         if not self.load_failed:
             self.status.SetValue(error or (_("Changes are a draft until Save.") if known else
@@ -101,10 +114,14 @@ class SilencerDialog(Dialog):
         if self.saving or self.load_failed:
             return
         text = self.entry.GetValue().strip()
-        if not 1 <= len(text) <= 5 or not text.isascii() or not text.isdecimal() or not 1 <= int(text) <= 99999:
+        number = numerals.to_int(text) if len(text) <= 5 else None
+        if number is None or not 1 <= number <= 99999:
             self.status.SetValue(_("Enter a sound ID between 1 and 99999."))
             return
-        sound_id = int(text)
+        sound_id = number
+        if not self.read:        # Enter before the sounds are listed: none can be called unavailable yet
+            self.status.SetValue(_("Still reading the available sound IDs. Try again in a moment."))
+            return
         if sound_id not in self.known:
             self.status.SetValue(_("That sound ID is not in this game's available sound files."))
             return
@@ -151,31 +168,36 @@ class SilencerDialog(Dialog):
             if dialog.ShowModal() == wx.ID_OK:
                 self.rename(sound_id, dialog.GetValue())
 
-    def context_menu(self, event: wx.ContextMenuEvent, muted: bool) -> None:
-        if self.saving:
-            return
+    def actions(self, muted: bool) -> list[Act]:
+        """What a list can do with its selected sound: Enter (and Alt+Right from Sounds, Alt+Left from Muted
+        Sounds) moves it to the other list, F2 renames it, Delete removes it, Ctrl+N goes to the Sound ID box (so
+        does the menu's Add: it takes the focus there, the menu doesn't give it back to the list)."""
+        def sound() -> int:
+            return self.ids[muted][self.lists[muted].GetSelection()]
+
+        def idle() -> bool:
+            return not self.saving
+        return [
+            Act("add", _("&Add"), lambda: self.entry.SetFocus(), can=lambda: self.add_button.IsEnabled(), moves_focus=True),
+            Act("rename", _("Re&name"), lambda: self.ask_rename(sound()), can=idle),
+            Act("", _("Move to &Sounds List") if muted else _("Move to &Mute List"), lambda: self.move_from(muted),
+                can=idle, enter=True, also=("left",) if muted else ("right",)),
+            Act("remove", _("&Remove"), lambda: self.remove(sound()), can=idle),
+        ]
+
+    def move_from(self, muted: bool) -> None:
+        """Move the selected sound to the other list; the next sound is the selected one of the list it left."""
         control = self.lists[muted]
-        if event.GetPosition() != wx.DefaultPosition:
-            index = control.HitTest(control.ScreenToClient(event.GetPosition()))
-            if index == wx.NOT_FOUND:
-                return
-            control.SetSelection(index)
-        selected = control.GetSelection()
-        if selected == wx.NOT_FOUND:
-            return
-        sound_id = self.ids[muted][selected]
-        menu = wx.Menu()
-        try:
-            actions: list[tuple[str, Callable[[], Any]]] = [
-                (_("Move to Sounds List") if muted else _("Move to Mute List"), lambda: self.move(sound_id)),
-                (_("Rename"), lambda: self.ask_rename(sound_id)), (_("Remove"), lambda: self.remove(sound_id))]
-            for label, action in actions:
-                item = menu.Append(wx.ID_ANY, label)
-                menu.Bind(wx.EVT_MENU, lambda e, action=action: action(), item)
-            control.PopupMenu(menu)
-        finally:
-            menu.Destroy()
-            control.SetFocus()
+        index = control.GetSelection()
+        sound_id = self.ids[muted][index]
+        row = next((r for r in self.rows if r["id"] == sound_id), None)
+        self.move(sound_id)
+        left = len(self.ids[muted])
+        if left:
+            control.SetSelection(min(index, left - 1))
+        if row is not None and row["muted"] != muted:         # it moved: say where it went
+            target = _("&Muted Sounds:") if row["muted"] else _("S&ounds:")
+            speech.answer(_("{name} moved to {list}", name=row_label(row), list=label_name(target)))
 
     def save(self) -> None:
         if self.saving or self.load_failed:
@@ -185,7 +207,12 @@ class SilencerDialog(Dialog):
         except ValueError as e:
             self.status.SetValue(str(e))
             return
-        unknown = [row["id"] for row in rows if row["id"] not in self.known]
+        if rows and not self.read:       # the sounds are still being listed: none can be called unavailable yet
+            self.status.SetValue(_("Still reading the available sound IDs. Choose Save again in a moment."))
+            return
+        # with no list of the game's sounds at all (its folder or index unreadable) nothing can be called
+        # unavailable: the sounds already in the lists may still be moved, renamed, removed and saved
+        unknown = [row["id"] for row in rows if row["id"] not in self.known] if self.known else []
         if unknown:
             self.status.SetValue(_("These sound IDs are not available in this game: {ids}", ids=", ".join(map(str, unknown))))
             return
@@ -202,22 +229,24 @@ class SilencerDialog(Dialog):
             def json(self, line: str) -> Any:
                 with AgentLink(pid=pid, timeout=3) as link:
                     return link.json(line)
+        deferred = False
         try:
-            silencer.save(rows, DeferredLink())
+            deferred = silencer.save(rows, DeferredLink(), pid=pid) is False
         except (OSError, ValueError, RuntimeError) as e:
             error = str(e)
         persisted: list[dict[str, Any]] | None = None
         try:
-            persisted = [dict(row) for row in silencer.load()]
+            persisted = [dict(row) for row in silencer.load(strict=True)]
         except (OSError, ValueError, RuntimeError):
             pass
         if not self.closed:
-            wx.CallAfter(self.saved, error, persisted)
+            wx.CallAfter(self.saved, error, persisted, deferred)
 
-    def saved(self, error: str, persisted: list[dict[str, Any]] | None = None) -> None:
+    def saved(self, error: str, persisted: list[dict[str, Any]] | None = None, deferred: bool = False) -> None:
         if self.closed:
             return
         self.saving = False
+        self.deferred = deferred and not error
         app_settings = getattr(self.host, "s", None)
         if isinstance(app_settings, dict) and persisted is not None:
             app_settings["sound_silencer"] = [dict(row) for row in persisted]
@@ -231,7 +260,7 @@ class SilencerDialog(Dialog):
         for control in (self.entry, self.save_button, self.close_button, *self.lists.values()):
             control.Enable()
         self.add_button.Enable(bool(self.known))
-        self.status.SetValue(error or _("Sound settings saved and mute rules applied."))
+        self.status.SetValue(error)             # (success closed the dialog above: the main window says so)
 
     def finish(self) -> None:
         if not self.closed:
@@ -247,11 +276,6 @@ class SilencerDialog(Dialog):
             self.EndModal(wx.ID_CANCEL)
         else:
             self.Destroy()
-
-    def on_destroy(self, event: wx.WindowDestroyEvent) -> None:
-        if event.GetEventObject() is self:
-            self.finish()
-        event.Skip()
 
 
 def row_label(row: dict[str, Any]) -> str:

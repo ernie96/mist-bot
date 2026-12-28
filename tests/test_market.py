@@ -13,6 +13,7 @@ import re
 from typing import Any, cast
 
 import pytest
+from conftest import returning
 
 from unclefarmer.engine import market
 from unclefarmer.engine.botparts.base import Stopped
@@ -336,6 +337,7 @@ class Shopper:
         self.logged: list[str] = []
         self.p: dict[str, Any] = {}
         self.bag_unread = False
+        self.bag_start: dict[int | str, int] | None = None     # a run's start of the bag (only_this_run)
 
     def dialog(self) -> dict[str, Any]:
         top = self.m.top()
@@ -344,6 +346,10 @@ class Shopper:
     def bag_rows(self) -> list[dict[str, Any]]:
         self.bag_unread = self.m.bag_gone
         return [] if self.m.bag_gone else [{"name": n, "count": k} for n, k in self.m.bag.items()]
+
+    def bag_items(self) -> list[dict[str, Any]]:
+        rows = self.bag_rows()          # (this agent numbers the items: a row's number is its place in the bag)
+        return [dict(r, uid=i, type=1000 + i) for i, r in enumerate(rows, 1)]
 
     def sleep(self, seconds: float) -> None:
         self.clock.now += seconds
@@ -530,6 +536,20 @@ def test_an_item_lot_is_bought_through_the_quantity_box() -> None:
     assert market.read_file(market.job_file(market.STATUS_FILE, 0))["summary"].startswith("bought 1 of 1 lots for %d" % (3 * lot.price))
 
 
+def test_what_the_market_sold_is_not_what_a_run_picked_up() -> None:
+    """A lot bought at the player market during a run is the player's stock (only_this_run), not its pick-up;
+    a piece of equipment, which is not in the bag's item rows, changes nothing."""
+    b = shopper({100: lots_of("Lesser Blood", 5, 9000, qty=8)})
+    b.bag_start = {}
+    lot = first(b, 100)[2]
+    market.buy(b, [Order(lot, 3)])  # type: ignore[arg-type]
+    assert b.bag_start == {1001: 3}
+    bow = shopper({0: lots_of("Bow", 3, 5000, price=50, equip="common")})
+    bow.bag_start = {}
+    done = market.buy(bow, [Order(first(bow, 0)[0], 1)])  # type: ignore[arg-type]
+    assert done[0][1] == market.BOUGHT and bow.bag_start == {}      # (a piece is no row of the bag's items)
+
+
 def test_a_lot_that_moved_pages_is_found_again_by_its_listing_id() -> None:
     b = shopper({100: lots_of("Lesser Blood", 30, 9000)})
     lot = first(b, 100)[19]                                  # the last lot on page 1
@@ -674,3 +694,24 @@ def test_a_marketplace_menu_that_never_comes_still_stops(monkeypatch: pytest.Mon
     with pytest.raises(Stopped, match="didn't open its menu"):
         market.open_market(cast(Any, s))
     assert len(visits) == market.OPEN_TRIES
+
+
+def test_a_broken_list_of_the_server_gives_way_to_the_shipped_one(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    shipped = tmp_path / "market_list.json"
+    shipped.write_text('{"made": "2026-11-18", "rows": [{"cat": 100, "name": "Lesser Blood", "lots": 3, "qty": 9,'
+                       ' "cheapest": 5, "usual": 6}]}', encoding="utf-8")
+    monkeypatch.setattr(market, "SHIPPED_LIST", str(shipped))
+    own = tmp_path / "own.json"
+    own.write_text('{"rows": [', encoding="utf-8")             # cut short
+    monkeypatch.setattr(market, "list_path", returning(str(own)))
+    rows, head = market.load_list("S1")
+    assert head["shipped"] and rows[0].name == "Lesser Blood"
+    shipped.write_text("[", encoding="utf-8")                   # both broken: an empty list, no error
+    assert market.load_list("S1") == ([], {})
+
+
+def test_a_seller_file_key_that_is_not_plain_digits_is_left_out() -> None:
+    path = market.SellerCache("S1").path
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('{"12": 5, "\\u00b2": 6}')
+    assert market.SellerCache("S1").of == {12: 5}

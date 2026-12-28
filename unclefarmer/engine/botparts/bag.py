@@ -11,17 +11,25 @@ from typing import Any
 from ... import jsonio
 from ...i18n import _
 from .. import bagrules, gearthrow
-from .base import (CONFIRM, Stopped, agent_strike)
+from .base import (CONFIRM, Stopped, agent_strike, potion_kind)
 from .parts import as_bot, Parts
 
 DIRECT_DISCARD_AGENT = 57
+NUMBERED_AGENT = 9    # from this agent on `mem bagfull` gives each row the game's item number (type)
 BAG_SETTLE = 3.0      # seconds the load may take to drop on the sheet after an on-map throw
+
+
+def names_item(want: str, name: str) -> bool:
+    """Whether the bag row `name` is what part of a name `want` (both lower case) asks for. Ours and
+    the pet's potions are not: "large red potion" is also in "pet large red potion"."""
+    kind = potion_kind(want)
+    return want in name and (kind is None or potion_kind(name) == kind)
 
 
 class BagMixin(Parts):
     agent_act: bool = False
     said_bag_full: bool = False
-    bag_start: dict[str, int] | None = None
+    bag_start: dict[int | str, int] | None = None    # the bag when the run began, by item number (town.bag_by_key)
     bag_unread: bool = False        # the last bag_rows was an error reply, not the bag
     load_seen: list[tuple[float, int, int]]
 
@@ -83,12 +91,15 @@ class BagMixin(Parts):
 
     def _use_by_uid(self, name: str) -> bool | None:
         """`use <uid>` for the bag row of that name (an exact name first, as bag_cursor picks).
-        True when used, False when the bag has none, None when the agent couldn't: the keys then."""
+        True when used, False when the bag has none, None when the agent couldn't (an error reply
+        to the bag read is that too, not an empty bag): the keys then."""
         got = self.a.json("mem bagfull")
-        rows: list[dict[str, Any]] = got if jsonio.is_array(got) else []
+        if not jsonio.is_array(got):
+            return None
+        rows: list[dict[str, Any]] = got
         want = name.strip().lower()
         named = [r for r in rows if r.get("count") and (r.get("name") or "").strip().lower() == want]
-        named = named or [r for r in rows if r.get("count") and want in (r.get("name") or "").strip().lower()]
+        named = named or [r for r in rows if r.get("count") and names_item(want, (r.get("name") or "").strip().lower())]
         if not named:
             self.log(_("there's no {item} in the bag", item=name), speak=True)
             return False
@@ -200,8 +211,12 @@ class BagMixin(Parts):
         Returns the bag row's name, or None."""
         p = self.p
 
+        unread = False
+
         def bag() -> list[dict[str, Any]]:
+            nonlocal unread
             rows = self.a.json("mem bagfull" if item_type is not None else "mem bag")
+            unread = not jsonio.is_array(rows)       # an error reply is no reading: not an empty bag
             return rows if jsonio.is_array(rows) else []
 
         want = name.strip().lower()
@@ -210,10 +225,10 @@ class BagMixin(Parts):
             if item_type is not None:
                 return [i for i, row in enumerate(rows) if row.get("type") == item_type]
             names = [(r.get("name") or "").strip().lower() for r in rows]
-            return [i for i, n in enumerate(names) if n == want] or [i for i, n in enumerate(names) if want in n]
+            return [i for i, n in enumerate(names) if n == want] or [i for i, n in enumerate(names) if names_item(want, n)]
 
         if not targets_in(rows):
-            self.log(_("there's no {item} in the bag", item=name), speak=True)
+            self.log(self._bag_missing(name, unread), speak=True)
             return None
         u = self.ui()
         if not u:
@@ -239,7 +254,7 @@ class BagMixin(Parts):
             rows = bag()
             targets = targets_in(rows)
             if not targets:
-                self.log(_("there's no {item} in the bag", item=name), speak=True)
+                self.log(self._bag_missing(name, unread), speak=True)
                 return None
             cur = u["cursor"]
             if cur in targets:
@@ -263,12 +278,30 @@ class BagMixin(Parts):
             return None
         return rows[cur]["name"]
 
+    @staticmethod
+    def _bag_missing(name: str, unread: bool) -> str:
+        """What to say when the bag shows no such item: the truth, when the game gave no bag at all."""
+        if unread:
+            return _("couldn't read the bag to find {item}: the game didn't answer", item=name)
+        return _("there's no {item} in the bag", item=name)
+
     def bag_rows(self) -> list[dict[str, Any]]:
         """The bag's rows; an error reply (the game busy or its connection gone) reads as none, and
         bag_unread says it was one - not an empty bag (town.start_counts)."""
         b = self.a.json("mem bag")
         self.bag_unread = not jsonio.is_array(b)
         return b if jsonio.is_array(b) else []
+
+    def bag_items(self) -> list[dict[str, Any]]:
+        """The bag's rows with each item's number (`type`: `mem bagfull`, agent 9 and later), which is
+        what tells one item from another across a run - not its name. An agent older than that gives no
+        number: the rows then are bag_rows' (name and count), and town.item_key goes by the name. An
+        error reply reads as none and bag_unread says it was one, as for bag_rows."""
+        if int(getattr(self, "agent_version", 0) or 0) < NUMBERED_AGENT:
+            return self.bag_rows()
+        got = self.a.json("mem bagfull")
+        self.bag_unread = not jsonio.is_array(got)
+        return got if jsonio.is_array(got) else []
 
     def bag_check(self) -> bool:
         """Between fights: read the sheet now and then; end the run when the drop time is used up;
@@ -362,8 +395,9 @@ class BagMixin(Parts):
             if r.get("name") and r.get("count"):
                 bag[r["name"]] = bag.get(r["name"], 0) + int(r["count"])
         from .. import town
-        gained = town.run_gains(as_bot(self), bag)
-        todo = [(name, n) for name, action, n in bagrules.plan(self.p, bag, hot, gained) if action == "throw"]
+        bot = as_bot(self)
+        todo = [(name, n) for name, action, n in bagrules.plan(self.p, bag, hot, lambda: town.run_gains(bot))
+                if action == "throw"]
         moved = self.throw_items(todo)
         if moved is not None:
             from ... import stats
