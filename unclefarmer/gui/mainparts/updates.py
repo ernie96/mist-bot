@@ -19,6 +19,16 @@ OFFER_RETRY_MS = 60 * 1000         # a found update waits this long between trie
 BOTS_STOP_WAIT = 60         # seconds the bots get to end before the update gives up
 
 
+def blocked_text(error: object) -> str | None:
+    """Plain words for an update Windows security stopped (updater.blocked_by_security), or None for any
+    other failure; the technical details are in the update log."""
+    if not updater.blocked_by_security(error):
+        return None
+    return _("Windows security blocked the update: an antivirus or Smart App Control stopped one of its files, "
+             "so it wasn't installed. Uncle Farmer {v} still works. The details are in {log}.",
+             v=updater.installed_version(), log=updater.LOG)
+
+
 class UpdatesMixin(FrameParts):
     update_timer: wx.Timer
     update_waiting: updater.Release | None    # found while busy: offered once nothing is in the way
@@ -139,9 +149,9 @@ class UpdatesMixin(FrameParts):
         elif result is not None:
             applog.bootup.note("the update to %s didn't finish: %s" % (result.get("version"), result.get("error")),
                                "WARNING")
-            error(self, _("The update to {v} didn't finish: {why}\nUncle Farmer {cur} still works. The details are "
-                          "in {log}.", v=result.get("version"), why=result.get("error"), cur=mine,
-                          log=updater.LOG))
+            error(self, blocked_text(result.get("error"))
+                  or _("The update to {v} didn't finish: {why}\nUncle Farmer {cur} still works. The details are "
+                       "in {log}.", v=result.get("version"), why=result.get("error"), cur=mine, log=updater.LOG))
         ch = updater.channel(self.s.get("update_channel"))
         if not updater.frozen():
             applog.bootup.note("no update check: this copy runs from source")
@@ -365,13 +375,13 @@ class UpdatesMixin(FrameParts):
         dlg.Destroy()
         if err is not None or folder is None:        # (no folder comes only with an error)
             if str(err) != "cancelled":
-                error(self, _("The update didn't download: {why}", why=err))
+                error(self, blocked_text(err) or _("The update didn't download: {why}", why=err))
             updater.clean()
             return
         try:
             updater.start_install(folder, rel["version"])
         except OSError as e:
-            error(self, _("The update couldn't start: {why}", why=e))
+            error(self, blocked_text(e) or _("The update couldn't start: {why}", why=e))
             return
         self.close_reason = "the update to %s is ready: the updater takes over" % rel["version"]
         self.Close()

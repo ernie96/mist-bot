@@ -11,20 +11,21 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import errno
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from .. import applog, atlas, daily, gameinstall, phrases, scan, settings, stats, trust
 from ..clock import CLOCK, Clock, clock_for
 from ..errors import carry_on
-from ..i18n import _
+from ..i18n import _, N_
 from ..link import agents, AgentError, AgentLink, server_name
-from . import (chain, chores, deadserver, hazards, keyboard, keyslots, medals, poisonmap, restarts, resume, takeback, talents,
-               teamlead, town, triggers, xpcard)
+from . import (activities, bossrange, chain, chores, deadserver, freewalk, hazards, keyboard, keyslots, medals, poisonmap,
+               restarts, resume, smith, takeback, talents, teamlead, town, triggers, xpcard)
 from .bot import Bot, Respawned, Stopped
-from .botparts.base import AGENT_SHEET, GameBroken, GameLost, WrongCharacter
+from .botparts.base import AGENT_SHEET, DayOver, GameBroken, GameLost, WrongCharacter
 from .botparts.parts import Sighting, Where
 from .script import Runner, ScriptError, parse
 
@@ -39,6 +40,8 @@ AGENT_ASK = 39      # from here `ask vitals` / `ask petvitals` get HP and MP fro
 AGENT_ACT = 40      # from here `use <uid>` uses a bag item and `select <id>` picks the target, no arrow or target keys
 AGENT_SLOTS = 46    # from here `slot <n>` presses an attack key through the game's own key method, no keyboard
                     # (45 had it too, but never let the key go: the game then refused every walk)
+AGENT_PAGE_SLOTS = 92  # from here `slot` takes 11-20, the second skill page's, with no page turn
+AGENT_READY = 92       # from here `gameready` says whether a game just started can take a login
 AGENT_SERVER = 58   # from here `server` identifies the live S1/S2 route without a game packet
 AGENT_LOGIN = 69    # from here automatic login also selects the profile's saved server
 AGENT_RECONNECT = 70 # from here `reconnect <id>` logs a dropped game back in with its saved account
@@ -47,6 +50,64 @@ AGENT_RECONNECT = 70 # from here `reconnect <id>` logs a dropped game back in wi
 # list or any other tool, nor a script with no farm line.
 TEAM_AT_END_TOOLS = ("dungeon",)
 LOGIN_MOST = 120.0   # seconds one login back may take: the agent's own steps end within about 60
+# seconds a login waits for a game just started to be ready for it (its sign-in screen comes after its
+# version check), then is tried all the same; and how often that is asked
+READY_MOST, READY_LOOK = 120.0, 0.5
+# why `gameready` says a game can't take a login yet, for the log in the player's language
+NOT_READY = (N_("no game window"), N_("the game is still starting"), N_("the sign-in menu isn't there yet"))
+# A scheduled run's login that failed is tried again this long after: its occurrence is written down as
+# started, so nothing else would try it again.
+SCHEDULED_AGAIN = (60.0, 180.0, 300.0)
+# what AutomaticLogin says of a login that no other try gets past (a password the server refuses is told
+# apart by its code, takeback.refused)
+NO_OTHER_TRY = frozenset(("invalid character id", "invalid saved server", "invalid saved account",
+                          "this is not a saved account", "character is not in the account picker"))
+CHORE_DEATHS = 3     # deaths during the chores before farming, then the run goes on without them
+
+
+def chores_at_start(p: dict[str, Any]) -> bool:
+    """Does a plan or script of this character do the day's chores before it farms: the box in the
+    Daily chores window, or a chores step of the Before farming list?"""
+    if chores.config(p).get("before_farming"):
+        return True
+    try:
+        return "chores" in triggers.ticked(p, "before")
+    except triggers.TriggerFailed:      # (a list that can't be read: the run that gets to it says so)
+        return False
+
+
+def account_in(pid: int) -> tuple[str, str]:
+    """(the saved account, the server) of the character in this game's world; ("", "") when nobody is in it
+    (an account only chosen at its sign-in screen) or the game didn't answer. The server is "" when the game
+    can't tell it."""
+    try:
+        with AgentLink(pid=pid, timeout=3.0) as link:
+            account = link.json("loginaccount").get("email")
+            if isinstance(account, str) and account and link.json("mem self").get("id"):
+                return account, server_name(link)
+    except (AgentError, OSError):
+        pass                    # closing, or busy: it tells nothing
+    return "", ""
+
+
+def _silent_link(e: Exception) -> bool:
+    """Did a run end because its own link to the game went silent (no answer in time, the socket broken),
+    rather than the game being closed? The game itself may be fine then: a new link is tried before it is
+    closed (gui/mainparts/carryon.revive). Never for a file error, which an OSError can also be (a disk
+    full while writing names no file)."""
+    if isinstance(e, AgentError):
+        return str(e) != "no_game"
+    return isinstance(e, OSError) and e.filename is None and e.errno != errno.ENOSPC
+
+
+def same_login(account: str, server: str, other: str, other_server: str) -> bool:
+    """Would a login with the one put the other out? The game lets an account in once on each server: a
+    character belongs to one server, and two characters of the account on different servers can be in
+    together. A server not known on either side counts as the same one."""
+    return (bool(account) and account.lower() == other.lower()
+            and (not server or not other_server or server == other_server))
+
+
 def _write_log(line: str) -> None:
     """Every run line to today's log; a broken log must never stop a run (applog says so once)."""
     applog.write(line)
@@ -96,11 +157,15 @@ class Run(threading.Thread):
         self.after_stop = "nothing"   # what the app setting said to do then: nothing | close_game | shutdown
         self.before_farming_done = False  # the Character settings' before-farming triggers ran (once a run)
         self.after_farming_done = False   # the Character settings' after-farming triggers ran (once a run)
+        self.refused_start: Stopped | None = None   # farming refused before the game was joined: chores first
         self.schedule: tuple[str, str] | None = None   # (schedule id, occurrence) when a schedule started it
+        self.server_waited = 0.0     # seconds a scheduled start waited for the server before it got in
         self.clock = clock
         self.started = self.clock.time()
         self.walk = walk
         self.walk_into_zones = False  # the Walk to window's run: its walk may end inside a danger zone
+        # a tool window's Check only: the window's settings it didn't save, read by this run alone
+        self.for_now: dict[str, Any] | None = None
         self.home_errand = False      # a message's `home`: it waits at the door of a poisoned map
         self.why = ""                 # why the run ended, as the end will tell it (set as the run closes)
         self.told_why = ""            # a reason the bot already said aloud when the run stopped on it (Stopped.told)
@@ -109,9 +174,14 @@ class Run(threading.Thread):
         # Where this plan or script is (engine/resume.py): kept when the run doesn't end - the game
         # lost or Uncle Farmer closed under it - so the next start can carry on from there.
         self.resume_row: dict[str, Any] | None = None   # set by the window: carry on from this place
+        # ... given by the character chain to a row's new try: its place alone, no game was opened for it
+        self.place_only = False
+        # set by the window: the game a `login` script was started in, when it runs in another one
+        self.asked_from: int | None = None
         self.before_places: dict[str, Any] = {}   # the Before farming list's steps, for a run opened again
         self.game_lost = False       # the game closed, froze or lost our character for good
         self.lost_connection = False  # ... through its connection to the server (GameLost connection)
+        self.link_silent = False      # ... or our own link to the game did: the game itself may be fine
         self.login_refused = 0        # ... the server's reason when no login is to be tried (GameLost refused)
         self.other_character = False  # another character came into the game (WrongCharacter): nothing more there
         self.app_closing = False     # Uncle Farmer is closing under the run: its place is kept
@@ -288,6 +358,13 @@ class Run(threading.Thread):
         self.on_log(line, speak, self)
 
     def run(self) -> None:
+        token = applog.agent_version.set(None)
+        try:
+            self._run()
+        finally:
+            applog.agent_version.reset(token)
+
+    def _run(self) -> None:
         """Connect, set up, run the plan or script, and whatever ends it, end it well: one step per
         method below. self.link and self.muted hold what the end has to undo even when the start
         failed half way (self.bot is None until the Bot exists)."""
@@ -295,6 +372,7 @@ class Run(threading.Thread):
         app = settings.load_app()
         try:
             bot = self._start(app)
+            applog.agent_version.set(getattr(bot, "agent_version", 0) or None)
             reason = self._play(bot) or reason
         except GameBroken as e:
             # The game is frozen: guarding or walking on would only look stuck, and closing the game
@@ -321,6 +399,8 @@ class Run(threading.Thread):
                 self.end_kind = "called_away"          # come, home: a player wants the character
             if getattr(self, "kind", "") in ("tool", "trigger") and not self.stop_event.is_set():
                 self.failed = True
+            elif self.schedule is not None and self.bot is None and not (self.end_kind or self.stop_event.is_set()):
+                self.failed = True      # a scheduled run that never got going (no login, say): its history says error
             reason = self._stopped(e)
         except ScriptError as e:
             reason = str(e)
@@ -328,10 +408,12 @@ class Run(threading.Thread):
         except AgentError as e:
             self.failed = True
             self.game_lost = True
+            self.link_silent = _silent_link(e)
             reason = _("lost the connection to the game") if str(e) != "no_game" else _("the game isn't running with the agent")
         except OSError as e:
             self.failed = True
             self.game_lost = True
+            self.link_silent = _silent_link(e)
             reason = _("lost the connection to the game: {err}", err=e)
             if e.filename is not None:
                 # a file error (a save refused, a file unreadable), not a socket one: still taken for a
@@ -352,6 +434,8 @@ class Run(threading.Thread):
         paused, farming over, the After farming list, the talents and medals put back. The
         reason the run ended with is self.why, which an After step that failed replaces."""
         self._paused_game_lost()
+        if self.for_now is not None:      # however it went: the check is what the player waits for
+            self.log(_("Check only: nothing was saved or bought."), speak=True)
         if self.bot is not None:
             self._farming_over(self.bot)
         try:
@@ -420,7 +504,10 @@ class Run(threading.Thread):
             over = Stopped(_("the day's farming is over - the drop time resets at {reset}; start again "
                              "after that", reset=blocked))
             over.chain_end = "day_over"          # a character chain ends there (Run, Character chain)
-            raise over
+            if not self._chores_despite_refusal():
+                raise over
+            over.stay = True                     # the day's chores first, then this (_play)
+            self.refused_start = over
         link = self.link = AgentLink(pid=self.pid)
         version = link.send("version")
         agent = int(version.split()[1]) if version.startswith("mwagent ") else 0
@@ -436,7 +523,7 @@ class Run(threading.Thread):
             except Stopped:
                 # carrying on in a game opened for it: a login that fails is the game lost again
                 # (the window opens it once more, up to resume.RESTARTS_MOST times a day)
-                self.game_lost = self.resume_row is not None and not self.stop_event.is_set()
+                self.game_lost = self._opened_again() and not self.stop_event.is_set()
                 raise
             snap = link.json("mem state" if agent >= AGENT_STATE else "mem")
         if not snap.get("ok"):
@@ -449,7 +536,7 @@ class Run(threading.Thread):
             raise WrongCharacter(_("The logged-in character changed before the job started."))
         # (after that check: no log file is made for a character the job was not meant for)
         self.log_path = applog.character_path(server, entity_id, character, snap["self"].get("class"))
-        applog.ensure_character(self.log_path)
+        applog.ensure_character(self.log_path, agent=agent)
         if not server and agent >= AGENT_SERVER:
             self._note_unknown_server(link, observed)
         if self._keyboard_errand() and self.profile and not settings.is_profile_of(observed, self.profile):
@@ -462,9 +549,11 @@ class Run(threading.Thread):
         self.profile = settings.run_key(self.profile, observed)
         applog.thread("run %d %s" % (self.pid, character))
         profile, found = self._profile(link, self.profile)
+        if self.for_now:
+            settings.set_for_now(profile, self.for_now)      # (no save of the run writes these)
         if self.log_path is None and found.get("id") == entity_id and found.get("name") == character:
             self.log_path = applog.character_path(server, entity_id, character, found.get("class"))
-            applog.ensure_character(self.log_path)
+            applog.ensure_character(self.log_path, agent=agent)
         guard = self._arm(link, agent, profile, app)
         self.log(_("starting {what} as {name}", what=self.title, name=character), speak=True)
         bot = self._make_bot(link, profile, agent, guard, day_end, app)
@@ -495,58 +584,160 @@ class Run(threading.Thread):
         except (ScriptError, ValueError):
             return False
 
+    def _opened_again(self) -> bool:
+        """Carrying on in a game opened again for it after its own was lost (or at Uncle Farmer's start):
+        never the chain's new try of a row, which only takes its place (place_only)."""
+        return self.resume_row is not None and not self.place_only
+
     def _login_saved_character(self, link: AgentLink, agent: int) -> None:
         """Use this plan's saved account, then wait for the requested character to be selected. A run
         carried on in a game opened again waits for a server that doesn't answer, as it would have in
-        its own game: three games opened one after the other on a server that was down ended the run."""
+        its own game: three games opened one after the other on a server that was down ended the run.
+        So does a scheduled run. Its login that fails otherwise is tried a few times more
+        (SCHEDULED_AGAIN), also once the server is back: nobody is there to press Start again."""
+        scheduled = self.schedule is not None and self.resume_row is None
         away: restarts.Outage | None = None
         began = time.time()
         farms = not self.walk and self._farms_in_public()      # (as _start: only those end with the day)
-        while True:
-            try:
-                self._login_once(link, agent)
-            except Stopped as e:
-                now = time.time()
-                if self.resume_row is None or self.login_refused or self.stop_event.is_set():
-                    raise
-                if restarts.undecided(str(e)) and now - began < restarts.UNDER_WAY_MOST:
-                    if restarts.sit(10.0, self.stop_event.wait, link):
-                        raise Stopped(_("stopped by you")) from e
-                    continue
-                if away is None:
-                    if not restarts.no_server(str(e)):
+        stop_at = daily.plan(settings.load_app())[0] if farms and self.schedule is not None else None
+        later = list(SCHEDULED_AGAIN)
+        tried = False                                          # (a scheduled run's, once a try has failed)
+        said_busy = False
+        try:
+            while True:
+                busy = False
+                try:
+                    if away is not None and self.resume_row is not None and self._ours_has_it():
+                        # (carried on, the server away meanwhile: another of our characters may have taken the
+                        # account since - it is waited for, never put out)
+                        busy = True
+                        raise Stopped(self._account_elsewhere())
+                    if tried and self._in_by_now(link, agent):
+                        break
+                    self._login_once(link, agent)
+                except Stopped as e:
+                    now = time.time()
+                    by_hand = not self._opened_again() and self.schedule is None    # (the player is there)
+                    if by_hand or self.login_refused or self.stop_event.is_set():
                         raise
-                    away = restarts.Outage(now)
-                    self.log(_("the server doesn't answer: waiting for it to come back"), speak=True)
-                day_end = daily.plan(settings.load_app())[0]
-                if away.stuck(now, restarts.no_server(str(e))):
-                    raise                      # it is back, and the login fails: the game is opened again
-                if away.over(now):
-                    self.login_refused = takeback.ELSEWHERE       # opening the game again is no use
-                    raise Stopped(_("the server didn't come back in {n} hours", n=round(away.MOST / 3600))) from e
-                if farms and day_end is not None and now + away.gap(now) >= day_end.timestamp():
-                    self.login_refused = takeback.ELSEWHERE
-                    raise Stopped(_("the server didn't come back, and the day's farming is over")) from e
-                self.log(_("logging back in didn't work: {why}", why=restarts.in_words(str(e))))
-                if restarts.sit(away.gap(now), self.stop_event.wait, link):
-                    raise Stopped(_("stopped by you")) from e
-            else:
+                    tried = self.schedule is not None
+                    if restarts.undecided(str(e)) and now - began < restarts.UNDER_WAY_MOST:
+                        if restarts.sit(10.0, self.stop_event.wait, link):
+                            raise Stopped(_("stopped by you")) from e
+                        continue
+                    if away is None and restarts.no_server(str(e)):
+                        away = restarts.Outage(now)
+                        self.log(_("the server doesn't answer: waiting for it to come back"), speak=True)
+                    stuck = away is not None and away.stuck(now, busy or restarts.no_server(str(e)))
+                    if scheduled and (away is None or stuck or e.final):
+                        # any other failure, before a wait or once the server is back: the few tries
+                        self._sit_for_another_try(link, e, later, stop_at)
+                        continue
+                    if away is None or stuck:
+                        raise              # carried on, it is back and the login fails: the game is opened again
+                    self._sit_for_the_server(link, away, e, farms, busy, said_busy, stop_at)
+                    said_busy = said_busy or busy
+                else:
+                    break
+        finally:
+            if away is not None and scheduled:      # (got in or not: the history says how long it waited)
+                self.server_waited = time.time() - away.since
+        if away is not None and scheduled:
+            self.log(_("the server is back after {n} minutes: going on",
+                       n=max(1, round(self.server_waited / 60))), speak=True)
+
+    def _sit_for_the_server(self, link: AgentLink, away: restarts.Outage, failed: Stopped, farms: bool,
+                            busy: bool, said: bool, stop_at: dt.datetime | None) -> None:
+        """One wait for a server that doesn't answer, until its next try; raised when it is no use any
+        more: too long, or the day's farming is over (farms). busy: the try wasn't made, another of our
+        games has the account (said: told aloud already). stop_at: a scheduled run's day stop as it was
+        when it started."""
+        now = time.time()
+        day_end = daily.plan(settings.load_app())[0]
+        if stop_at is not None and (day_end is None or stop_at < day_end):
+            day_end = stop_at           # (one that passed while a try was under way is no new day's)
+        if away.over(now):
+            self.login_refused = takeback.ELSEWHERE       # opening the game again is no use
+            raise Stopped(str(failed) if busy else
+                          _("the server didn't come back in {n} hours", n=round(away.MOST / 3600))) from failed
+        if farms and day_end is not None and now + away.gap(now) >= day_end.timestamp():
+            self.login_refused = takeback.ELSEWHERE
+            raise Stopped(str(failed) if busy else
+                          _("the server didn't come back, and the day's farming is over")) from failed
+        if busy:
+            self.log(str(failed), speak=not said)
+        else:
+            self.log(_("logging back in didn't work: {why}", why=restarts.in_words(str(failed))))
+        if restarts.sit(away.gap(now), self.stop_event.wait, link):
+            raise Stopped(_("stopped by you")) from failed
+
+    def _sit_for_another_try(self, link: AgentLink, failed: Stopped, later: list[float],
+                             stop_at: dt.datetime | None) -> None:
+        """A scheduled run's login failed: wait until its next try (later: the waits left, the next one
+        taken off). The failure is raised again when none is left, or no try can get past it - or the next
+        one would come after the day's stop (stop_at: a run that farms), with nothing left to log in for."""
+        if failed.final or not later or stop_at is not None and time.time() + later[0] >= stop_at.timestamp():
+            raise failed
+        wait = later.pop(0)
+        self.log(_("logging in didn't work: {why}. Trying again in {n} min", why=restarts.in_words(str(failed)),
+                   n=round(wait / 60)), speak=True)
+        if restarts.sit(wait, self.stop_event.wait, link):
+            raise Stopped(_("stopped by you")) from failed
+
+    def _in_by_now(self, link: AgentLink, agent: int) -> bool:
+        """Before a scheduled run's next try: is somebody in the game by now (a world slow to load, the
+        player's own login)? Nothing is logged in over them. Raises while another of our games plays this
+        account, which a login would put out."""
+        if link.json("mem state" if agent >= AGENT_STATE else "mem").get("ok"):
+            return True
+        if self._ours_has_it():
+            raise Stopped(self._account_elsewhere())
+        return False
+
+    def _account_elsewhere(self) -> str:
+        return _("{name}'s account is played in another game on this PC",
+                 name=settings.profile_display(self.profile or ""))
+
+    def _wait_for_sign_in(self, link: AgentLink, agent: int) -> None:
+        """A game just started has its window before its sign-in screen: a login asked then failed on "no
+        game window" or "server selector is unavailable". Waited for READY_MOST at most, then the login is
+        tried all the same and says what is wrong; at once when the agent can't tell."""
+        if agent < AGENT_READY:
+            return
+        until = self.clock.time() + READY_MOST
+        said = False
+        while True:
+            state = link.json("gameready")
+            if not state.get("ok") or state.get("ready") is not False:
                 return
+            if self.clock.time() >= until:
+                why = str(state.get("why") or "?")
+                self.log(_("the game still isn't ready after {n} seconds ({why}): trying to log in all the same",
+                           n=int(READY_MOST), why=_(why) if why in NOT_READY else why))
+                return
+            if not said:
+                said = True
+                self.log(_("waiting for the game to be ready to log in"))
+            if self.clock.wait(self.stop_event, READY_LOOK):
+                raise Stopped(_("stopped by you"))
 
     def _login_once(self, link: AgentLink, agent: int) -> None:
         if agent < AGENT_LOGIN:
             raise Stopped(_("the game is running an older Uncle Farmer agent - restart Mist World so it loads "
-                            "the new one"))
+                            "the new one"), final=True)
         character = self.profile or ""
         email = settings.load_profile(character).get("login_email")
         entity_id, server = settings.profile_id(character), settings.profile_server(character)
         if not isinstance(email, str) or not email or not entity_id or not server:
-            raise Stopped(_("the plan's character has no saved account or server. Log in to it once first."))
+            raise Stopped(_("the plan's character has no saved account or server. Log in to it once first."),
+                          final=True)
+        self._wait_for_sign_in(link, agent)
         if link.send("arm") != "armed":
             raise Stopped(_("the game refused the login request"))
         reply = link.json("autologin %s %s %s" % (email, entity_id, server))
         if not reply.get("ok"):
-            raise Stopped(str(reply.get("error") or _("automatic login could not start")))
+            why = str(reply.get("error") or _("automatic login could not start"))
+            raise Stopped(why, final=why in NO_OTHER_TRY)
         self.log(_("starting automatic login"), speak=True)
         while not self.stop_event.wait(0.25):
             state = link.json("autologinstatus")
@@ -561,7 +752,8 @@ class Run(threading.Thread):
                 if no is not None:
                     self.login_refused = int(code)
                     raise Stopped(_("the server ended the connection: {why}", why=no))
-            raise Stopped(str(state.get("status") or _("automatic login stopped")))
+            why = str(state.get("status") or _("automatic login stopped"))
+            raise Stopped(why, final=why in NO_OTHER_TRY)
         raise Stopped(_("stopped by you"))
 
     def _note_unknown_server(self, link: AgentLink, observed: str) -> None:
@@ -656,6 +848,7 @@ class Run(threading.Thread):
         bot.agent_act = agent >= AGENT_ACT
         bot.agent_sheet = agent >= AGENT_SHEET
         bot.agent_slots = agent >= AGENT_SLOTS and bot.p.get("skills_by_slot", True)
+        bot.agent_page_slots = agent >= AGENT_PAGE_SLOTS
         bot.guarding = guard == "on"     # let go while paused: the player may play by hand then
         bot.speech_front = self.speech_mode == "front"      # the window in front decides, a pause leaves speech alone
         if day_end:
@@ -688,6 +881,7 @@ class Run(threading.Thread):
         bot.reconnect = lambda: self._reconnect_saved_character(bot, agent)
         bot.after_login = lambda: self._rearm(bot, agent)
         bot.taken_by_us = self._ours_has_it
+        freewalk.start(bot)          # (the one place: every plan, script, tool and trip of the run)
         self.bot = bot
         return bot
 
@@ -743,23 +937,13 @@ class Run(threading.Thread):
             bot.__dict__["server_down"] = down
 
     def _ours_has_it(self) -> bool:
-        """Is this character's account played in another game on this PC? That login was ours (the
-        player's, or another run's): taking it back would have our own games put each other out."""
+        """Is this character's account played in another game on this PC, on its server? That login was
+        ours (the player's, or another run's): taking it back would have our own games put each other out."""
         email = settings.load_profile(self.profile or "").get("login_email")
         if not isinstance(email, str) or not email:
             return False
-        for _port, pid, _secret in agents():
-            if pid == self.pid:
-                continue
-            try:
-                with AgentLink(pid=pid, timeout=3.0) as other:
-                    account = other.json("loginaccount").get("email")
-                    if (isinstance(account, str) and account.lower() == email.lower()
-                            and other.json("mem self").get("id")):
-                        return True
-            except (AgentError, OSError):
-                continue                # closing, or busy: it tells nothing
-        return False
+        server = settings.profile_server(self.profile or "")
+        return any(same_login(email, server, *account_in(pid)) for _port, pid, _secret in agents() if pid != self.pid)
 
     def _rearm(self, bot: Bot, agent: int) -> None:
         """Back in the game after a reconnect or a wait: nothing held, the keys armed, the player's
@@ -832,6 +1016,7 @@ class Run(threading.Thread):
         """The plan or script itself, then the end of a finished run. A reason when not "finished"."""
         self._out_of_danger_at_start(bot)
         kind = getattr(self, "kind", "")
+        bot.tool_run = kind in ("errand", "tool") and not self.walk   # (not moved: not moved at the end)
         if kind == "trigger":
             if not triggers.ticked(bot.p, self.text):
                 raise triggers.TriggerFailed(_("No enabled triggers are configured for this sequence."))
@@ -839,6 +1024,8 @@ class Run(threading.Thread):
             self.failed = any(not success for _job, success in results)
             self.ended_by_itself = not self.stop_event.is_set()
             return _("Trigger sequence completed with failures.") if self.failed else None
+        if self.refused_start is not None:   # (before the script is taken: a place kept earlier stays)
+            self._chores_then_refuse(bot, self.refused_start)
         text = self.text
         if kind == "tool" and text.strip() == "dungeon":
             from . import dungeon
@@ -854,6 +1041,7 @@ class Run(threading.Thread):
             self._keep_place()
             self.ended_by_itself = True
             return None
+        self._tell_close_fighter(bot, script)
         if getattr(script, "own_lists", False):     # (a test's stand-in runner has none)
             # `triggers off` (Run, Autopilot's script of the day): its steps are written into it
             self.before_farming_done = self.after_farming_done = True
@@ -862,24 +1050,13 @@ class Run(threading.Thread):
             self._carry_on_stop_state(bot, script)
         # (nothing but "Check only" lines: none of a run's preamble, a "dungeon check" counted as farming)
         elif kind not in ("errand", "tool") and not self.walk and not getattr(bot, "check_only", False):
-            if triggers.farms(script.main, script.subs):
-                bot.team_at_end = True         # the Team tab's end, for the runs its start is for
-                self._level_first(bot, script.main, triggers.farms_public(script.main, script.subs))
-                teamlead.at_start(bot)         # out of another's team, into ours (the Team tab)
-                if not self._on_the_farm(bot, script) and not self._carried_on_past_before():
-                    self._before_farming()
-                self._farming_talents(bot, script)
-                self._farming_medals(bot)
-            cfg = chores.config(bot.p)
-            if cfg.get("before_farming") and chores.due(self.profile or self.character, cfg):
-                bot.log(_("the day's chores first"))
-                with stats.doing(bot, "chores"):
-                    chores.run(bot, cfg)
+            self._before_the_script(bot, script)
         bot.team_at_end = self._team_at_end(script)
         self._keep_place()
         script.run()
         if self.walk:
-            return _("arrived")          # stay there, on the beast
+            # stay there, on the beast - but a walk that gave up (travel.walk_gave_up) is no arrival
+            return getattr(bot, "short_walk", "") or _("arrived")
         for _try in range(3):
             try:
                 bot.finish()      # a finished run ends off the beast, on a map where no monsters spawn
@@ -888,6 +1065,130 @@ class Run(threading.Thread):
                 continue
         self.ended_by_itself = True
         return None
+
+    def _tell_close_fighter(self, bot: Bot, script: Runner) -> None:
+        """"Keep my distance while fighting a boss" (engine/bossrange): at the start of a run that fights
+        (a farm, a dungeon, a follow), a character that fights from close by hears it changes nothing.
+        A follower that only heals keeps it all the same (a melee class aside)."""
+        p: dict[str, Any] = getattr(bot, "p", None) or {}
+        if self.walk or getattr(bot, "check_only", False) or not p.get("boss_fight_keep"):
+            return
+        if triggers.farms(script.main, script.subs):
+            bossrange.tell_close_fighter(bot)
+        elif triggers.farms_public(script.main, script.subs):     # (a follow, and no farm line)
+            roles = triggers.follow_roles(script.main, script.subs, str(p.get("follow_role", "both")))
+            bossrange.tell_close_fighter(bot, healing=roles == {"heal"})
+
+    def _before_the_script(self, bot: Bot, script: Runner) -> None:
+        """What a plan or script does before its own lines: for one that farms, the Team tab's start,
+        the Before farming list, the talents and medals; then the day's chores. Farming refused right
+        at the start (the drop time, the next level): the chores all the same, then the refusal."""
+        if triggers.farms(script.main, script.subs):
+            bot.team_at_end = True         # the Team tab's end, for the runs its start is for
+            try:
+                self._level_first(bot, script.main, triggers.farms_public(script.main, script.subs))
+            except Stopped as e:
+                # ("done": nothing more today - what both refusals say; any other stop is passed on)
+                if self.stop_event.is_set() or getattr(e, "chain_end", "") != "done":
+                    raise
+                self._chores_then_refuse(bot, e)
+            teamlead.at_start(bot)         # out of another's team, into ours (the Team tab)
+            self._prepare(bot, script)
+            self._farming_talents(bot, script)
+            self._farming_medals(bot)
+        self._chores_first(bot, script)
+
+    def _chores_first(self, bot: Bot, script: Runner) -> None:
+        """Character settings: the day's chores not done yet, before the plan or script begins."""
+        cfg = chores.config(bot.p)
+        name = self.profile or self.character
+        if not cfg.get("before_farming") or not chores.due(name, cfg):
+            return
+        if not chores.due(name, cfg, start=True):
+            bot.log(_("the day's unfinished chores have had their tries for today: left until the next game day"))
+            return
+        bot.log(_("the day's chores first"), speak=True)
+        self._keep_before_script(script)
+        self._do_the_chores(bot)
+
+    def _do_the_chores(self, bot: Bot, refused: bool = False, drop_kept: bool = False) -> None:
+        """The day's chores as at a run's start. After a death they go on (what is done isn't done
+        again); after CHORE_DEATHS the run goes on without them. refused: the run won't farm, and
+        drop_kept: for the drop time the player keeps."""
+        options = {"refused": refused, **({"drop_kept": True} if drop_kept else {})}
+        bot.starting_up = True
+        try:
+            for attempt in range(1, CHORE_DEATHS + 1):
+                try:
+                    activities.run(bot, "chores", options=options)
+                    return                      # (run waits for a restart due within minutes)
+                except Respawned:
+                    if attempt < CHORE_DEATHS:
+                        bot.log(_("died during the day's chores - going on with them"), speak=True)
+            bot.log(_("died every time during the day's chores - leaving them for now"), speak=True)
+        finally:
+            bot.starting_up = False
+
+    def _fresh_plan(self) -> bool:
+        """A plan or script being started, not one carried on after its game was lost."""
+        return getattr(self, "kind", "") in ("plan", "script") and self.resume_row is None and not self.walk
+
+    def _chores_despite_refusal(self) -> bool:
+        """Asked before the game is joined, for a start after the day's stop time: has this run chores
+        of the day to do all the same? If not, it is refused at once."""
+        if not self._fresh_plan() or not self.profile:
+            return False
+        try:
+            p = settings.load_profile(self.profile)
+            cfg = chores.without_practice(chores.config(p))
+            return chores_at_start(p) and bool(chores.due(self.profile, cfg, start=True))
+        except (OSError, ValueError, TypeError) as e:       # (a profile that can't be read)
+            self.log(str(e))
+            return False
+
+    def _chores_then_refuse(self, bot: Bot, refusal: Stopped) -> NoReturn:
+        """A plan or script refused at its start (the day's stop time, the drop time, the next level):
+        the day's chores are done all the same, without practising in the secret room, and nothing
+        else - no Before farming list, no script, no end of farming. Refused for the drop time the
+        player keeps: they don't go into the secret room at all, a share spends it too."""
+        drop_kept = getattr(refusal, "drop_kept", False)
+        cfg = chores.without_practice(chores.config(bot.p))
+        if drop_kept:
+            cfg = chores.without_room(cfg)
+        if (self._fresh_plan() and chores_at_start(bot.p)
+                and chores.due(self.profile or self.character, cfg, start=True)):
+            # the plan's own keep_level too: the secret room's assistant gives experience (a start
+            # refused for the stop time hasn't read the plan yet)
+            try:
+                self._plan_keeps(bot, parse(self.text)[0])
+            except (ScriptError, ValueError) as e:      # (what it keeps can't be told: refused at once)
+                self.log(str(e))
+                raise refusal from None
+            bot.log(_("doing the day's chores all the same, then this run stops: {why}", why=refusal), speak=True)
+            bot.team_at_end = False          # (a run refused hands no team over)
+            self._settle_place()             # nor leaves a place to carry on from, whatever happens now
+            try:
+                self._do_the_chores(bot, refused=True, drop_kept=drop_kept)
+            except DayOver:
+                pass                         # (refused already; the chores said why they stopped)
+            self._stay_after_refusal(bot)
+        raise refusal
+
+    def _stay_after_refusal(self, bot: Bot) -> None:
+        """After the chores of a refused start the character stays where they left it, unless their
+        walk led onto a map where monsters spawn, which it leaves (as at the end of a Check only)."""
+        bot.end_place = ("check",)
+        for _try in range(3):
+            try:
+                bot.finish()
+                return
+            except Respawned:
+                continue                    # died or pulled back on the way: go on from there
+            except Stopped as e:
+                if self.stop_event.is_set() or getattr(e, "final", False) or getattr(e, "stuck_in_zone", False):
+                    raise
+                bot.log(str(e))
+                return
 
     def _out_of_danger_at_start(self, bot: Bot) -> None:
         """A run that starts inside a danger zone, or on a map poisoned all over, walks out of it first.
@@ -924,6 +1225,8 @@ class Run(threading.Thread):
             if not broken and self._server_was_dead(bot, e):
                 return reason
             if not broken:
+                if getattr(e, "asked", False):
+                    smith.not_at_the_end(bot)      # a player called: no detour to a blacksmith on the way
                 self.guard(bot, finish=not getattr(e, "stay", False))
                 hazards.stopped(bot)          # (a Stop pressed while guarding in a zone)
                 self._left_in_zone(bot)
@@ -964,26 +1267,50 @@ class Run(threading.Thread):
         return kind not in ("errand", "trigger") and triggers.farms(script.main, script.subs)
 
     @staticmethod
+    def _plan_keeps(bot: Bot, main: list[Any]) -> None:
+        """The plan's own keep_level and keep_drop (its script's top-level lines), in force before
+        the lines run."""
+        for node in main:
+            if getattr(node, "kind", "") == "keep_level":
+                bot.level_keep = node.opts["xp"]
+            if getattr(node, "kind", "") == "keep_drop":
+                bot.drop_keep = node.opts["minutes"]
+
+    @staticmethod
     def _level_first(bot: Bot, main: list[Any], public: bool = True) -> None:
         """Before anything else in a run that farms: the plan's own keep_level (its script's
         top-level line, which only runs after the Before farming list), then "Stop before the
         next level" checked from where we stand - a run that would stop on its first sheet at
         the farm doesn't set out. The drop time left only for a run that farms public maps
         (public): a dungeon spends none."""
-        for node in main:
-            if getattr(node, "kind", "") == "keep_level":
-                bot.level_keep = node.opts["xp"]
-            if getattr(node, "kind", "") == "keep_drop":
-                bot.drop_keep = node.opts["minutes"]
+        Run._plan_keeps(bot, main)
         bot.level_before_start()
         if public:
             bot.drop_before_start()      # nor with the day's drop time already used up
 
+    def _prepare(self, bot: Bot, script: Runner) -> None:
+        """The Before farming list, unless it is written into the script (`triggers off`), was done by
+        the interrupted run this one carries on, or is left out on the farm (_on_the_farm). A list the
+        interrupted run was in the middle of is finished wherever the character is by now. Left out,
+        it is settled for the run: not done later, in the middle of it, by a run carried on in turn."""
+        if self.before_farming_done or self._carried_on_past_before():
+            return
+        begun = bool((self.resume_row or {}).get("before_places"))
+        try:
+            empty = not any(row["enabled"] for row in triggers.steps(bot.p, "before"))
+        except triggers.TriggerFailed:
+            empty = False           # a list that can't be read stops a run that needs it, not one that skips it
+        if begun or empty or not self._on_the_farm(bot, script):      # (empty: there is no skip to speak of)
+            self._before_farming()
+        self.before_farming_done = True
+
     @staticmethod
     def _on_the_farm(bot: Bot, script: Runner) -> bool:
-        """With "Skip this list when the run starts on its first farming map" ticked: the run
-        starts on the map it farms first (a Stop and a start again where it was farming), so the
-        Before farming list - often a trip to town and back - is left out. True (and said) then."""
+        """With "Skip this list when the run starts on its first farming map, or next to it" ticked:
+        the run starts on the map it farms first (a Stop and a start again where it was farming), or
+        one door away from it, among monsters (on its way there), so the Before farming list - often
+        a trip to town and back - is left out. True (and said) then. In a town the list runs, beside
+        the farm or on the farm's own map: the shops are there."""
         if not bot.p.get("skip_before_on_farm", True):
             return False
         def done(node: Any) -> bool:
@@ -996,10 +1323,18 @@ class Run(threading.Thread):
                 return False
         first = triggers.first_farm_map(script.main, script.subs, done)
         here = bot.map_id()
-        if first is None or first not in (triggers.HERE, here):
+        if first is None:
+            return False
+        there = first in (triggers.HERE, here)
+        if not there and (atlas.kind(here) != "field" or not atlas.leads_to(here, first)):
+            return False
+        me = bot.me()
+        if atlas.in_town(here, float(me.get("x", 0)), float(me.get("y", 0))):      # (the cities are on field maps)
             return False
         bot.log(_("already on {map}, where this run farms first - the Before farming list is skipped",
-                  map=atlas.label(here)))
+                  map=atlas.label(here)) if there else
+                _("right next to {map}, where this run farms first - the Before farming list is skipped",
+                  map=atlas.label(first)))
         return True
 
     @staticmethod
@@ -1051,8 +1386,9 @@ class Run(threading.Thread):
             stuck = getattr(e, "stuck_in_zone", False)
             if stuck:
                 self._stuck_after(e)
-            elif getattr(e, "final", False) and not (getattr(e, "asked", False) or getattr(e, "stay", False)):
-                raise
+            elif getattr(e, "final", False) and not (getattr(e, "asked", False) or getattr(e, "stay", False)
+                                                      or getattr(e, "gear_broken", False)):
+                raise       # (gear: the run is at its end already - only said)
             self.log(_("the usual medals weren't put back: {err}", err=e))
             if stuck:
                 self._watch_handed_over(bot)
@@ -1082,8 +1418,9 @@ class Run(threading.Thread):
             stuck = getattr(e, "stuck_in_zone", False)
             if stuck:
                 self._stuck_after(e)
-            elif getattr(e, "final", False) and not (getattr(e, "asked", False) or getattr(e, "stay", False)):
-                raise
+            elif getattr(e, "final", False) and not (getattr(e, "asked", False) or getattr(e, "stay", False)
+                                                      or getattr(e, "gear_broken", False)):
+                raise       # (gear: the run is at its end already - only said)
             self.log(_("the usual talents weren't put back: {err}", err=e))
             if stuck:
                 self._watch_handed_over(bot)
@@ -1103,7 +1440,11 @@ class Run(threading.Thread):
             return
         self.before_farming_done = True
         self.before_places.update((self.resume_row or {}).get("before_places") or {})
-        triggers.run_stage(bot, "before", self.log, self.stop_event.is_set, self.farming_window)
+        bot.starting_up = True           # (a chores step of the list counts its tries, as the box's)
+        try:
+            triggers.run_stage(bot, "before", self.log, self.stop_event.is_set, self.farming_window)
+        finally:
+            bot.starting_up = False
 
     def farming_window(self) -> None:
         """Before a trigger step that farms: Stopped when the day's farming is over (the daily
@@ -1146,6 +1487,7 @@ class Run(threading.Thread):
         try:
             self.stage = "after"
             self.save_place()           # a game lost from now on is carried on in this list, not in the script
+            stats.after_list(bot)       # what its jobs sell or store of the farm's shards counts for the farm too
             triggers.run_stage(bot, "after", self.log, self.stop_event.is_set, self.farming_window,
                                skip=self.after_done, progress=self._after_step_over)
         except (GameLost, GameBroken, WrongCharacter, AgentError) as e:
@@ -1188,6 +1530,7 @@ class Run(threading.Thread):
             self._lost_while_guarding(e)
         else:
             self.failed = self.game_lost = True       # frozen, or the connection gone
+            self.link_silent = _silent_link(e)
             self.log(str(e) if isinstance(e, GameBroken) else _("lost the connection to the game") if str(e) != "no_game"
                      else _("the game isn't running with the agent"), speak=not self.closed_by_force)
 
@@ -1249,13 +1592,18 @@ class Run(threading.Thread):
         script.on_place = self.save_place      # once its own lines are over, each line of on_stop is kept as it begins
         row = self.resume_row
         if row is None:
+            # a fresh start takes the character's place over: one kept from before (a run given up with its
+            # account in use) must not be taken up should this one be lost before its first save
+            resume.clear(self.profile)
             return
         if row.get("text") != resume.fingerprint(self.text):
             self.resume_row = None
+            resume.clear(self.profile)
             self.log(_("{what} changed since it was interrupted, so it starts from the beginning", what=self.title))
             return
         self._take_start(row)
         self._take_bag(row)
+        self._take_potions(row)
         if self._carrying_on_after_list():
             self.carried_in_after, self.stage = True, "after"
             saved: Any = row.get("after_done")
@@ -1317,6 +1665,14 @@ class Run(threading.Thread):
         name = where[3] if len(where) > 3 else None
         bot.start_name = name if isinstance(name, str) else None
 
+    def _take_potions(self, row: dict[str, Any]) -> None:
+        """A run cut while it practised in the secret room for want of potions: the empty bag still
+        stops it at its farm, rather than be taken for a bag that never had any. A row without it,
+        or a damaged one, changes nothing."""
+        out: Any = row.get("potions_out")
+        if self.bot is not None and isinstance(out, list):
+            self.bot.had_potions([k for k in cast("list[Any]", out) if isinstance(k, str)])
+
     def _take_bag(self, row: dict[str, Any]) -> None:
         """The bag the first part of this run began with (only_this_run: what was ours, not the run's):
         a run carried on is the same run, so what its first part picked up is still its own - taken up
@@ -1360,23 +1716,7 @@ class Run(threading.Thread):
                 where = {"path": [], "vars": {}, "minutes": 0.0, "kills": 0}   # the script is over: only its list is left
             if where is None:
                 return
-            row = dict(where, item="%s:%s" % (getattr(self, "kind", ""), self.title), title=self.title,
-                       text=resume.fingerprint(self.text), before_done=self.before_farming_done,
-                       saved=time.time())
-            place: Where | None = getattr(self.bot, "start_place", None)
-            if place:                  # the whole run's start, kept through every part carried on
-                row["start"] = [int(place[0]), int(place[1]), int(place[2]), getattr(self.bot, "start_name", None)]
-            bag = resume.bag_row(self.bot)
-            if bag is not None:        # the bag the run began with: what was already in it is not the run's
-                row["bag_start"] = bag
-            if after:
-                row["stage"] = "after"
-                row["after_done"] = list(self.after_done)
-            if self.before_places:     # what the Before farming list's steps fixed (XP loser: what is lost)
-                row["before_places"] = copy.deepcopy(self.before_places)
-            tally = self.tally
-            if tally is not None:      # the first part's start names the whole run's parts
-                row["chain"] = tally.chain or stats.start_stamp(tally.started)
+            row = self._row_of(where, after)
             with self.place_lock:
                 # A place read as the script's own lines ended (or on_stop did) is older than the one the
                 # script's thread keeps itself at that moment: writing it would put the run back where it was.
@@ -1385,6 +1725,47 @@ class Run(threading.Thread):
                         self.body_row = dict(row, day=daily.game_day())      # (see _body_place_back)
                     resume.save(key, row)
         except Exception as e:      # a place that can't be kept must never stop the run
+            carry_on(e, "keeping the run's place")
+
+    def _row_of(self, where: dict[str, Any], after: bool) -> dict[str, Any]:
+        """The row the run's place is saved as: where the script is, and what the run keeps with it."""
+        row = dict(where, item="%s:%s" % (getattr(self, "kind", ""), self.title), title=self.title,
+                   text=resume.fingerprint(self.text), before_done=self.before_farming_done,
+                   saved=time.time())
+        place: Where | None = getattr(self.bot, "start_place", None)
+        if place:                  # the whole run's start, kept through every part carried on
+            row["start"] = [int(place[0]), int(place[1]), int(place[2]), getattr(self.bot, "start_name", None)]
+        without: list[str] = getattr(self.bot, "practising_without", [])
+        if without:                # out of potions, practising: a run carried on stops for them again
+            row["potions_out"] = list(without)
+        bag = resume.bag_row(self.bot)
+        if bag is not None:        # the bag the run began with: what was already in it is not the run's
+            row["bag_start"] = bag
+        if after:
+            row["stage"] = "after"
+            row["after_done"] = list(self.after_done)
+        if self.before_places:     # what the Before farming list's steps fixed (XP loser: what is lost)
+            row["before_places"] = copy.deepcopy(self.before_places)
+        tally = self.tally
+        if tally is not None:      # the first part's start names the whole run's parts
+            row["chain"] = tally.chain or stats.start_stamp(tally.started)
+        return row
+
+    def _keep_before_script(self, script: Runner) -> None:
+        """The run's place saved before the day's chores: the Before farming list is over (or was
+        skipped), and a game lost during them must not bring it back. A run carried on keeps the
+        place it carries on from."""
+        key = self.profile
+        if script is not self.script or not key:     # (only a plan or a script keeps its place)
+            return
+        self.before_farming_done = True
+        try:
+            where: dict[str, Any] = {"path": [], "vars": {}, "minutes": 0.0, "kills": 0}
+            row = self._row_of(dict(self.resume_row or where), False)
+            with self.place_lock:
+                if not self.place_done:
+                    resume.save(key, row)
+        except Exception as e:
             carry_on(e, "keeping the run's place")
 
     def _settle_place(self) -> None:
@@ -1496,8 +1877,9 @@ class Run(threading.Thread):
         # nor is one when the player closed the game by force: the window says that itself)
         self.log(_("stopped: {why}", why=reason),
                  speak=not (self.closed_by_force or (self.told_why and reason == self.told_why)))
+        told = bool(self.bot is not None and self.bot.__dict__.get("short_told"))    # (come's answer said it)
         tell = getattr(self, "tell", None)
-        if tell and not self.stop_event.is_set() and reason != _("arrived"):
+        if tell and not told and not self.stop_event.is_set() and reason != _("arrived"):
             try:
                 tell(_("Stopped: {why}", why=reason))      # e.g. lost sight of them
             except Exception as e:

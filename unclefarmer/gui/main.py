@@ -24,6 +24,7 @@ from .common import (Handler, MARGIN, ask, buttons, error, group, guide_text, in
                      show_text, tabs, when_destroyed)
 from .listgestures import Act, ListGestures
 from .mainparts import keys
+from .mainparts.awake import AwakeMixin
 from .mainparts.carryon import CarryOnMixin
 from .mainparts.chain import ChainMixin
 from .mainparts.editing import EditingMixin, active_profile
@@ -33,7 +34,7 @@ from .mainparts.keys import KeysMixin
 from .mainparts.logpane import LogMixin
 from .mainparts.lostitems import LostItemsMixin
 from .mainparts.results import ResultsMixin
-from .mainparts.runs import RunsMixin, stoppable
+from .mainparts.runs import RunsMixin, idle_waits, names_login, stoppable
 from .mainparts.scheduling import SchedulingMixin
 from .mainparts.talk import TalkMixin
 from .mainparts.transfer import TransferMixin
@@ -57,16 +58,18 @@ def about_text() -> str:
 
 def action_menu_states(*, available: bool, running: bool, any_running: bool, has_items: bool,
                        has_messengers: bool, selected: tuple[str, str] | None, stoppable: bool = False,
-                       waiting: bool = False, closing: bool = False) -> dict[str, bool]:
+                       waiting: bool = False, closing: bool = False, login: bool = False) -> dict[str, bool]:
     """The menu availability matrix, kept separate from wx so every game and plan state is testable.
     waiting: the game's character is logged out for a private message's wait, with no run: Pause or go
     on then logs it back in, as the Log back in now button does.
     closing: the selected game is being closed by force already (or was, and its bot is still ending):
     the entry that does it again is greyed meanwhile. It is available with a bot running: that is a game
-    it is for."""
+    it is for.
+    login: the plan or script Start would run names its character (runs.names_login): it needs no game
+    and no free one."""
     plan = bool(selected and selected[0] == "plan")
     return {
-        "run_start": available and not running and has_items, "run_stop": running or stoppable,
+        "run_start": available and not running and has_items or login, "run_stop": running or stoppable,
         "run_pause": running or waiting, "run_stop_all": any_running or stoppable, "run_walk": available and not running,
         "run_schedules": True, "run_autopilot": available and not running and has_items, "run_chain": True,
         "run_disabled": True, "run_results": True, "run_speak_results": True,
@@ -96,7 +99,7 @@ def action_menu_states(*, available: bool, running: bool, any_running: bool, has
 
 class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, EditingMixin,
                 UpdatesMixin, SchedulingMixin, CarryOnMixin, ChainMixin, TransferMixin, KeysMixin, GameSpeechMixin,
-                LostItemsMixin, wx.Frame):
+                LostItemsMixin, AwakeMixin, wx.Frame):
     """The window, its three tabs and its menus; what each part does is in gui/mainparts."""
     clock: Clock = CLOCK
 
@@ -107,6 +110,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.runs = {}           # pid -> Run, one per game client
         self.farm_starts = {}    # pid -> (map, x, y) where that game's last farming run started (`home`)
         self.messengers = {}     # pid -> messages.Messenger, private messages of that game
+        self.follow_keys = {}    # pid -> pfollow.Keeper, that game's follow key
         self.chats = {}          # pid -> chat.Feed, that game's chat (memory only, never saved)
         self.chat_windows = {}   # pid -> its open Chat window
         self.silencer_windows: dict[int, SilencerDialog] = {}
@@ -129,6 +133,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.snap_busy = False
         self.scanning = set()    # characters being scanned on a worker thread
         self.pending_logins = {} # profile -> when automatic login opened its client
+        self.login_starts = {}   # profile -> LoginStart: a script started by hand, its game being opened
         self.opened_games = {}   # pid -> when this window opened that game
         self.our_games: set[int] = set()   # every game this window opened (a lost run carries on only in one)
         self.updating = False
@@ -165,6 +170,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.update_buttons()
         self.start_schedules()
         self.start_carry_on()
+        self.start_keeping_awake()
         self.game_list.SetFocus()
         wx.CallAfter(self.first_run)
 
@@ -185,6 +191,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         self.what = wx.Choice(panel, size=wx.Size(320, -1))
         self.what.SetName(_("Plan"))
         row.Add(self.what, 1, wx.RIGHT, 12)
+        self.what.Bind(wx.EVT_CHOICE, lambda e: self.update_buttons())   # (a login script starts more places)
         self.start_btn = wx.Button(panel, label=_("&Start"))
         self.pause_btn = wx.Button(panel, label=_("&Pause"))
         self.stop_btn = wx.Button(panel, label=_("S&top"))
@@ -435,17 +442,18 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         available = pid is not None
         selected = self.active_item()
         waiting_bot = getattr(self, "waiting_bot", None)      # (a stand-in window has none)
-        # Stop every bot also cancels the runs waiting to carry on (a game closed by hand stays closed) and
-        # the schedules waiting for a game
+        # Stop every bot also cancels the runs waiting to carry on (a game closed by hand stays closed),
+        # the schedules waiting for a game and the `wait`s with no run
         enabled = action_menu_states(available=available, running=running,
                                      any_running=bool(self.runs) or bool(getattr(self, "carry_queue", []))
                                      or bool(getattr(self, "carry_closing", ()))
-                                     or bool(getattr(getattr(self, "scheduler", None), "waiting", None)),
+                                     or bool(getattr(getattr(self, "scheduler", None), "waiting", None))
+                                     or bool(idle_waits(self)),
                                      has_items=bool(self.items), has_messengers=bool(self.messengers), selected=selected,
                                      stoppable=stoppable(self, pid) or getattr(self, "chain_state", None) is not None
                                      or getattr(self, "transfer_job", None) is not None,
                                      waiting=waiting_bot is not None and waiting_bot(pid) is not None,
-                                     closing=closing_game(self, pid))
+                                     closing=closing_game(self, pid), login=names_login(self, selected))
         copies = getattr(self, "action_copies", {})        # (a stand-in window has none)
         for key, value in enabled.items():
             if key in self.action_items:
@@ -481,7 +489,8 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
             return bool(item and item[0] == "plan")
 
         def can_run() -> bool:
-            return self.selected_pid() is not None and self.selected_pid() not in self.runs
+            free = self.selected_pid() is not None and self.selected_pid() not in self.runs
+            return free or names_login(self, self.listed_item())
         return [
             Act("", _("&Run selected"), lambda: self.start(item=self.listed_item()), can=can_run, shown=""),
             Act("edit", _("&Edit"), lambda: self.edit_selected(), shown=keys("plans_edit")),
@@ -577,7 +586,8 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
             self.timer.Stop()
         for name, what in (("schedule_timer", "schedules"), ("carry_timer", "carry-on"), ("chain_timer", "character chain"),
                            ("transfer_timer", "arnebia transfer"), ("focus_timer", "game speech"),
-                           ("update_timer", "update check")):
+                           ("update_timer", "update check"), ("login_timer", "login scripts"),
+                           ("awake_timer", "keep awake")):
             timer: wx.Timer | None = getattr(self, name, None)   # none if the window never got that far
             if timer is not None:
                 with down.step("stop the %s timer" % what, must=False):
@@ -586,6 +596,10 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
         if remote is not None:
             with down.step("stop listening to other programs", must=False):
                 remote.stop()
+        release: Callable[[], None] | None = getattr(self, "stop_keeping_awake", None)
+        if release is not None:
+            with down.step("let the computer sleep again", must=False):
+                release()
 
     def on_close(self, evt: wx.CloseEvent) -> None:
         """Stop what runs, let go of the hotkeys and the timer, and go. Each step is in
@@ -610,7 +624,7 @@ class MainFrame(GamesMixin, RunsMixin, LogMixin, TalkMixin, ResultsMixin, Editin
                     if run.is_alive():
                         down.problem("the bot of game %d still runs after %g s" % (run.pid, BOT_STOP_WAIT))
         with down.step("ask the private messages and chat readers to stop", must=False):
-            for m in self.messengers.values():
+            for m in (*self.messengers.values(), *self.follow_keys.values()):
                 m.stop()
             for f in self.chats.values():
                 f.stop()
@@ -776,13 +790,15 @@ shards it takes from the storehouse or buys at the Shard Broker, keeps a stock o
 if you want, and makes more when they run out. Use
 your own gang's craftsmen (cheaper), another gang's by its name, or the nearest city's. Press Check only first: the bot walks there,
 reads the real prices and chances, says what it would do, and spends nothing.
-Tools, Daily chores (Ctrl+Shift+D): once a game day (from 00:00 GMT) the bank's incomes, the free
-rebirths of the pet you choose, the gang donation, and construction builds at
-every place the gang has to build (what it is building now, the inner hall's posts, its highlands). Sharing arnebia in a
-secret room: once in each half hour, 5 a day; the bot goes in just before a half hour, shares, shares
-again as it starts, and leaves, and while farming it leaves for that and comes back by itself. Tick
-"Do the day's chores at the start of the first plan or script run each game day" and that run does
-the chores first.
+Tools, Daily chores (Ctrl+Shift+D): once a game day (from 00:00 GMT), whichever you tick: the bank's
+incomes, the free rebirths of the pet you choose, Contribution Chests from Guard Captain Suke, the gang
+donation, up to two construction builds a day (what the gang is building now, the inner hall's posts,
+its highlands), feeding the gang's breed beast at the Animal Shed, the daily shot of the turrets you
+keep, and the secret room. Check only walks to each one and reads its menus, spending nothing. Sharing
+arnebia in a secret room: once in each half hour, 5 a day; the bot goes in just before a half hour,
+shares, shares again as it starts, and leaves, and while farming it leaves for that and comes back by
+itself. Tick "At the start of every plan or script run, first do the day's chores not done yet" and
+each such run does them first: a chore that couldn't finish is tried again by the next one.
 Tools, Hunting bounties: after your character landed the killing blow on a boss, ask the officers
 you tick for what they pay. Each officer pays for bosses of his own.
 Tools, Construction scanner: read how far your gang's Magic Cannon, Supply Camp and highland defences

@@ -901,6 +901,21 @@ def test_get_unstuck_falls_through_to_leaving_the_map(model: Map) -> None:
     assert b.moved                               # the walk off the map moved us away
 
 
+def test_get_unstuck_counts_the_times_it_took_us_to_another_map(model: Map) -> None:
+    # (a trip reads it: a map reached so is no doing of the exit it was walking to)
+    b = UnstuckBot(model)
+    b.leave_result = True
+    assert b.get_unstuck("1,1") is True and b.unstuck_moves == 0       # moved, on the same map
+
+    def leave(m: Any, me: dict[str, Any], why: str | None = None) -> bool:
+        b._mid = 2
+        return True
+
+    b = UnstuckBot(model)
+    b.leave_by_exit = leave
+    assert b.get_unstuck("1,1") is True and b.unstuck_moves == 1
+
+
 def test_get_unstuck_falls_through_to_the_hearthstone(model: Map) -> None:
     b = UnstuckBot(model, stones=True)
     b.home = True
@@ -1210,6 +1225,9 @@ class ClearBot(WalkingMixin):
         self.fight_count = 0
         self.logs: list[str] = []
         self.set_modes_count = 0
+
+    def map_id(self) -> int:
+        return 5281                  # an ordinary map, not a secret room
 
     def me(self) -> dict[str, Any]:
         return {"x": 0.0, "y": 0.0, "hp": 100}

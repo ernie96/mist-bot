@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from ... import applog, jsonio as json, knowledge, settings, travel
-from ...atlaslib import MapModel
+from ...atlaslib import MapModel, cell_on, crosses_wall
 from ...i18n import _
 from .. import hazards, menus, npccheck, team
 from .base import (Stopped, is_respawn_menu, note_failure, snap_map, steps)
@@ -21,6 +21,7 @@ from ...link import GameLink
 from .parts import as_bot, Parts
 
 
+NPC_REACH = 5.0       # within this of an NPC we are next to it: further, a walk up to it ended short
 CLOSE_PRESSES = 6     # presses of the close key close_dialogs gives an open window
 MENU_WAIT = 1.0       # seconds a menu is given before a choice, with the profile's menu_keys_retry
 MENU_RESPONSE_WAIT = 0.4
@@ -33,8 +34,9 @@ MENU_REREADS = 2      # times choose reads a menu again after the agent said it 
 def in_npc_talking_range(me: dict[str, Any], npc: dict[str, Any], model: MapModel) -> bool:
     if math.hypot(me["x"] - npc["x"], me["y"] - npc["y"]) > 3.5:
         return False
-    line = list(model.line((int(me["x"]), int(me["y"])), (int(round(npc["x"])), int(round(npc["y"])))))
-    return all(model.ok(x, y) for x, y in line[:-1])  # the NPC's own cell may be a wall
+    line = list(model.line(cell_on(model, me["x"], me["y"]), (int(round(npc["x"])), int(round(npc["y"])))))
+    # (the NPC's own cell may be a wall)
+    return all(model.ok(x, y) for x, y in line[:-1]) and not crosses_wall(model, line[:-1])
 
 
 class DialogsMixin(Parts):
@@ -147,13 +149,16 @@ class DialogsMixin(Parts):
         out = [e.get("text"), e.get("raw")] + [e.get(k) for k in ("f", "g", "h", "i")]
         return [t for t in out + list(e.get("options") or []) if t]
 
-    def find_entry(self, top: dict[str, Any] | None, pattern: str) -> tuple[int, int] | None:
+    def find_entry(self, top: dict[str, Any] | None, pattern: str, nth: int = 0) -> tuple[int, int] | None:
+        """nth: pass over that many matching entries, for entries worded alike."""
         if not top:
             return None
         for r, row in enumerate(top["rows"]):
             for c, e in enumerate(row):
                 if e and any(travel.matches(pattern, t) for t in self.entry_texts(e)):
-                    return r, c
+                    if not nth:
+                        return r, c
+                    nth -= 1
         return None
 
     def wait_dialog(self, seconds: float = 3.0, want_open: bool = True) -> dict[str, Any] | None:
@@ -225,7 +230,7 @@ class DialogsMixin(Parts):
         return None
 
     def choose(self, pattern: str, row: str | None = None, keys: bool = False,
-               still: Callable[[], bool] | None = None) -> dict[str, Any] | None:
+               still: Callable[[], bool] | None = None, nth: int = 0) -> dict[str, Any] | None:
         """Pick the entry matching pattern in the open dialog, then Enter. row: only in the row
         whose first entry matches it (find_in_row). Returns the entry, or None if nothing was
         chosen - and then the reason is in the log (spoken when it is one the player can act on).
@@ -247,7 +252,9 @@ class DialogsMixin(Parts):
         same instant.
 
         still: asked just before choosing, after that wait; False (what the menu is about is gone):
-        nothing is chosen, and the caller says why."""
+        nothing is chosen, and the caller says why.
+
+        nth (without row): the entry after nth matching ones, where several are worded alike."""
         if self.p.get("menu_keys_retry", False):
             self.sleep(MENU_WAIT)
         if still is not None and not still():
@@ -255,7 +262,7 @@ class DialogsMixin(Parts):
         reading = 0
         while True:
             reading += 1
-            seen = self._entry_in_menu(pattern, row)
+            seen = self._entry_in_menu(pattern, row, nth)
             if seen is None:
                 return None
             d, top, where = seen
@@ -288,7 +295,8 @@ class DialogsMixin(Parts):
             # the menu was sent again between the reading and the choice: nothing was chosen, read it again
         return self._choose_with_keys(top, r, c, depth, name, entry)
 
-    def _entry_in_menu(self, pattern: str, row: str | None) -> tuple[dict[str, Any], dict[str, Any], tuple[int, int] | None] | None:
+    def _entry_in_menu(self, pattern: str, row: str | None,
+                       nth: int = 0) -> tuple[dict[str, Any], dict[str, Any], tuple[int, int] | None] | None:
         """The open dialog, its top menu and where the entry is in it (None for "not in it"), waiting
         briefly for it to fill: a menu opened a moment ago may still be empty or
         partly there. None when there is nothing to choose in: a text box is open, no menu is open, or
@@ -306,7 +314,10 @@ class DialogsMixin(Parts):
         wait = MENU_RESPONSE_WAIT if menus.has_entries(top) else MENU_PLACEHOLDER_WAIT
         end = self.clock.time() + wait
         while True:
-            where = self.find_entry(top, pattern) if row is None else self.find_in_row(top, row, pattern)
+            if row is not None:
+                where = self.find_in_row(top, row, pattern)
+            else:
+                where = self.find_entry(top, pattern, nth) if nth else self.find_entry(top, pattern)
             remaining = end - self.clock.time()
             if where is not None or instance is None or remaining <= 0:
                 return d, top, where
@@ -492,12 +503,13 @@ class DialogsMixin(Parts):
             return self.find_npc(name, at, within) is not None
         for spot in spots:
             me = self.me()
-            here = (int(me["x"]), int(me["y"]))
+            here = cell_on(m, me["x"], me["y"])
             here = here if m.ok(*here) else (m.nearest_walkable(here[0], here[1], 4) or here)
             cell = spot if m.ok(*spot) else m.nearest_walkable(spot[0], spot[1], 20)
             if not cell or not m.route(here, (cell[0], cell[1])):
                 continue
-            self.walk_to(cell, near=seen)
+            if self.walk_to(cell, near=seen) == "stuck":
+                self.__dict__["npc_unreached"] = True       # (approach: not looked for everywhere)
             if self.map_id() != mid:
                 return None
             npc = self.find_npc(name, at, within)
@@ -545,7 +557,7 @@ class DialogsMixin(Parts):
             self.talk_problem = "not found"
             return None
         me = self.me()
-        if math.hypot(me["x"] - npc["x"], me["y"] - npc["y"]) > 5:
+        if math.hypot(me["x"] - npc["x"], me["y"] - npc["y"]) > NPC_REACH:
             # the walk ended short of it (stuck): from here the target keys only reach the NPCs
             # round us, and three rounds of them were wasted before every "didn't answer"
             self.talk_problem = "out of reach"
@@ -579,6 +591,7 @@ class DialogsMixin(Parts):
         danger zone (a chest) has to stop for the walk out (hazards.errand)."""
         within = self.NPC_SPOT if at else None
         npc = self.find_npc(name, at, within)
+        self.__dict__["npc_unreached"] = False      # True once a walk to where it may be gave up
         if npc is None and at:
             # stop as soon as it comes into view: from there we walk to a cell beside it. Only the
             # one at that spot counts (the survey talked to Giant Rock's left airship administrator
@@ -587,7 +600,8 @@ class DialogsMixin(Parts):
                 return self.find_npc(name, at, within) is not None
             spot = stand or at
             with self._on_the_way():
-                self.walk_to((spot[0], spot[1]), near=in_view)
+                if self.walk_to((spot[0], spot[1]), near=in_view) == "stuck":
+                    self.__dict__["npc_unreached"] = True
             npc = self.find_npc(name, at, within)
         if hazards.errand_over(self):
             return None
@@ -595,13 +609,18 @@ class DialogsMixin(Parts):
             with self._on_the_way():
                 npc = self.look_for_npc(name, at, within)
         if npc is None:
-            self.say_trouble(_("can't find {npc} here", npc=name))
+            if self.__dict__.get("npc_unreached"):      # ("can't find it here" would be untrue of a place never reached)
+                me = self.me()
+                self.say_trouble(_("couldn't get to {npc} - stuck at {at}", npc=name,
+                                   at="%d,%d" % (int(me["x"]), int(me["y"]))))
+            else:
+                self.say_trouble(_("can't find {npc} here", npc=name))
             return None
         m = hazards.ground(self, self.map_id())     # (a danger zone we farm is open: we may stand in it)
         if not stand or math.hypot(stand[0] - npc["x"], stand[1] - npc["y"]) > 3:
             me = self.me()
             stand = m.nearest_walkable(int(round(npc["x"])), int(round(npc["y"])) + 1, 4,
-                                       m.comp_of(int(me["x"]), int(me["y"])))
+                                       m.comp_of(*cell_on(m, me["x"], me["y"])))
             if not stand:
                 self.say_trouble(_("can't get next to {npc}", npc=name))
                 return None

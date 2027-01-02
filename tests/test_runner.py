@@ -119,6 +119,9 @@ class FakeBot:
     def me(self) -> dict[str, Any]:
         return {"sheet": {"level": 1}}
 
+    def own_hp_share(self, me: dict[str, Any]) -> float:
+        return 100.0 * me.get("hp", 0) / (me.get("maxhp") or 1)     # (a script's hp_pct; no Swift beast here)
+
     def map_id(self) -> int:
         return 1
 
@@ -132,9 +135,16 @@ class FakeTally:
         self.saved = False
         self.drop_left: int | None = None
         self.kept = False
+        self.after_list = False
 
     def keep_going(self, every: float = 120.0) -> None:
         self.kept = True
+
+    def deadline(self, when: float) -> None:
+        pass
+
+    def after_list_begins(self) -> None:
+        self.after_list = True
 
     def update(self, bot: Parts, force: bool=False) -> None:
         self.updates.append(force)
@@ -781,6 +791,20 @@ def test_a_file_error_that_ends_a_run_leaves_its_trace_in_the_character_log(
     assert run.log_path is not None
     assert "PermissionError" in Path(run.log_path).read_text(encoding="utf-8")
     assert not (tmp_path / "errors.log").exists()
+
+
+@pytest.mark.parametrize("place_only", [False, True])
+def test_only_a_game_opened_again_takes_a_failed_login_for_a_lost_game(monkeypatch: pytest.MonkeyPatch,
+                                                                       tmp_path: Path, place_only: bool) -> None:
+    """The chain's new try of a lost row takes the place kept, and fails like any row of the chain."""
+    run, _links, _logs, done = make(monkeypatch, tmp_path, snap={"ok": False, "error": "noplayer: id 0 "})
+    run.profile, run.resume_row, run.place_only = "Hero\x1fs1\x1f7", {"item": "plan:Night"}, place_only
+
+    def fail(link: object, agent: int) -> None:
+        raise R.Stopped("character is not in the account picker")
+    monkeypatch.setattr(run, "_login_saved_character", fail)
+    run.run()
+    assert done and run.game_lost is not place_only
 
 
 def test_a_file_error_with_no_character_log_goes_to_the_common_error_log(

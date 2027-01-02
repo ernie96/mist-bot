@@ -57,7 +57,10 @@ back, compare it the same way before merging.
   has none of the fork's texts: translate them in its .po file.
 - **The fork's updater** (`updater.py`, the update window, `release.py`, `build_exe.py` and their
   tests): the fork's, even where upstream's changes merged without a conflict. Upstream's own
-  updater (`bootstrap.exe`, `update_recovery.py`, `update_compat.py`, their tests and docs) is left out. A call into
+  updater (`bootstrap.exe`, `update_recovery.py`, `update_compat.py`, its signed manifests, their tests
+  and docs) is left out. `ci_build.py` and `.github/workflows/ci.yml` stay the fork's too: upstream's
+  publish its signed builds. `startcheck.py` is upstream's, but reads `__compiled__.containing_dir`
+  here, since the one exe unpacks itself to a temporary folder it must not take for its own. A call into
   upstream's updater elsewhere still has to be found by hand; pyright in `check.py` finds it.
 - **README.md and CONTRIBUTING.md**: the fork's. Upstream has rewritten both in a style the fork
   doesn't use. New facts in upstream's version are carried over by hand.

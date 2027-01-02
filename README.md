@@ -53,8 +53,9 @@ you're happy with a paid bot, keep using it.
 - The bag: every shard and item goes to Throw away, Keep, Store or Sell. It refills potions and food
   from the storehouse or the shop, unloads or stops when the bag is full, and stops when the day's drop
   time runs out.
-- Daily chores, once a game day each: bank income, hunting bounties, free pet rebirths, gang donation
-  and construction, and sharing arnebia in the secret room.
+- Daily chores, once a game day each: bank income, free pet rebirths, Contribution Chests, gang
+  donation, construction and feeding, turret firing, and sharing arnebia in the secret room. Hunting
+  bounties have their own entry in Tools.
 - Gem Maker turns shards into gems and gems into higher ones; Equipment Enhancer enhances your gear
   with protection runes. Neither spends below your arnebia reserve.
 - Pets and beasts: it keeps your favourite pet out, fed and healed, rides your fastest beast between

@@ -53,6 +53,7 @@ TOOL = "tool"
 # Tools menu, or inside a farming run (chores before farming, `gem_maker` in a script).
 SCRIPT = "script"            # a run that never farmed (a survey, a plan stopped on its way): kept apart, by name
 TOOLS: dict[str, str] = {"buy_collection": N_("Buying collection items"), "gem_maker": N_("Gem Maker"), "gem_breaker": N_("Gem Breaker"), "potion_maker": N_("Potion Maker"), "craft_equipment": N_("Craft equipment"), "enhance": N_("Equipment Enhancer"), "chores": N_("Daily chores"),
+                         "secret_room": N_("Secret room practice"),
                          "gather": N_("Gathering"), "sell_collection": N_("Selling the collection"),
                          "sell_shards": N_("Selling shards"), "clean_bag": N_("Cleaning the bag"),
                          "update_shard_prices": N_("Updating shard prices"), "store_items": N_("Storing items"),
@@ -66,9 +67,15 @@ RESTOCK = "restock"          # the job that buys supplies: a farming run's own c
 # the danger zones (and the map poisoned all over) farmed inside, as a record counts them: the visits, the
 # minutes inside, and how each visit ended (for low fusion power, or for anything else)
 ZONE_COUNTS = ("zone_entries", "zone_minutes", "zone_leaves_power", "zone_leaves_other")
+# our casts and the walk, as the agent counted them (engine/freewalk): all of them, those on the move, how
+# many of these stopped our steps and for how long, the pauses ended early, and the server's own placings:
+# all, and those that took our steps back
+WALK_COUNTS = ("own_casts", "casts_moving", "casts_held", "held_ms", "pauses_ended", "placed", "put_back")
 MOVES = ("thrown", "sold", "stored", "bought", "withdrawn")
 OUT = ("thrown", "sold", "stored")      # left the bag after being picked up
 IN = ("bought", "withdrawn")            # came into the bag without being picked up
+# what the After farming list's jobs do with a farm's shards that its own record counts too
+AFTER = ("sold", "stored")
 DROP_RESET = 600             # the day's drop time back up by more than this: the game day began again
 
 DODGE = 2                    # hit result & 7: the game's own codes (the combat announcer reads them)
@@ -361,9 +368,11 @@ class _Part:
         self.xp_lost = 0                      # what the next level needs went up: a death, the XP loser
         self.kills = self.deaths = 0
         self.chests = 0                       # treasure chests opened while farming
+        self.assistant_kills = 0              # monsters our secret room assistant killed (the Manager's count)
         self.zone_entries = 0                 # visits of a danger zone farmed inside...
         self.zone_seconds = 0.0               # ... the time inside them...
         self.zone_leaves_power = self.zone_leaves_other = 0     # ... and why they ended (ZONE_COUNTS)
+        self.walk: dict[str, int] = {k: 0 for k in WALK_COUNTS}
 
     def add_changes(self, was: Mapping[str, int], now: Mapping[str, int]) -> None:
         """One bag reading's change since the last: into the net changes, and the arnebia also
@@ -382,7 +391,7 @@ class _Part:
     def busy(self) -> bool:
         return bool(any(self.changes.values()) or any(any(v.values()) for v in self.moved.values())
                     or any(self.gains.values()) or self.xp or self.xp_lost or self.kills or self.deaths
-                    or self.chests or self.zone_entries)
+                    or self.chests or self.zone_entries or self.assistant_kills)
 
 
 class _MapPart:
@@ -471,6 +480,10 @@ class Tally:
         self.last_update = 0.0
         self.prices = _prices()
         self.shop_prices = shop_prices()
+        # the After farming list: what each activity had sold and stored when it began (None: not begun),
+        # and the shards (lower case) the earlier parts of a run carried on picked up and still had
+        self.after_base: dict[str, dict[str, dict[str, int]]] | None = None
+        self.left_over: dict[str, int] = {}
         self.saved = False                 # save() writes a run's records once, however often it is called
         self.saving = False                # ... and one save is under way (a second, on another thread, waits for nothing)
         self.spoken = self.clock.time()    # for the spoken progress lines (results_every)
@@ -622,6 +635,12 @@ class Tally:
             if quiet:
                 vars(bot)["_once"] = held
 
+    def note_assistant_kills(self, n: int) -> None:
+        """A secret room visit's assistant killed n monsters (not kills of ours: counted apart)."""
+        with self.lock:
+            part = self._part() or self.parts[self.main]     # (a Stop during a pause leaves no activity)
+            part.assistant_kills += n
+
     def note_chest(self) -> None:
         """The bot opened a treasure chest (its loot comes in with the bag's next reading)."""
         with self.lock:
@@ -673,6 +692,11 @@ class Tally:
         self.map_since, self.map_on = now, on_it
 
     # ------------------------------------------------------------ danger zones
+    def note_walk(self, counts: Mapping[str, int]) -> None:
+        """What the agent counted of our casts on the move since the last time (WALK_COUNTS)."""
+        with self.lock:
+            _add((self._part() or self.parts[self.main]).walk, counts)       # (a dungeon's farm is the tool's, not the field's)
+
     def note_zone_in(self, mid: int) -> None:
         """A visit of a danger zone on map mid begins: the character farms inside it (engine/zonefarm),
         or on a map poisoned all over (engine/poisonmap). One already under way goes on (its
@@ -794,7 +818,75 @@ class Tally:
         with self.lock:
             part = self._part() or self.parts[self.main]
             if n > 0 and how in part.moved:
+                if how in OUT:  # by the bag's own spelling: a script's sell or deposit line may write it otherwise
+                    item = next((name for name in (*self.bag, *(self.bag0 or {})) if name.lower() == item.lower()), item)
                 part.moved[how][item] = part.moved[how].get(item, 0) + int(n)
+
+    def after_list_begins(self) -> None:
+        """The After farming list starts, or the run's script's on_stop: from now on the shards sold or
+        stored also count in the farm's record, never more than the farm picked up (in all its parts,
+        for a run carried on). Once a run; what the farm's record says before is not changed."""
+        left = _left_over(self.profile or self.character, self.chain, start_stamp(self.started))
+        with self.lock:
+            if self.after_base is None:
+                self.after_base = {key: {how: dict(part.moved[how]) for how in AFTER}
+                                   for key, part in self.parts.items()}
+                self.left_over = left
+
+    def _count_after(self, record: str, moved: dict[str, dict[str, int]], picked: Mapping[str, int]) -> None:
+        """Into the farm record's own moved: the shards sold or stored since the After farming list or
+        on_stop began, as far as what was picked up and not yet thrown, sold or stored goes. They come
+        from the other activities, whose arnebia stays with the job that sold, and from a script's own
+        sell and deposit lines, which are in the farm's moves already and are held to the same."""
+        if record != FARMING or self.after_base is None:
+            return
+        own = self._own_since(moved)          # (taken out of `moved`, to be counted with the others)
+        room = dict(self.left_over)           # shard (lower case) -> how many of the farm's are left
+        names: dict[str, str] = {}
+        for n, v in picked.items():
+            if is_shard(n):
+                names[n.lower()] = n
+                room[n.lower()] = room.get(n.lower(), 0) + v
+        for how in OUT:
+            for n, v in moved.get(how, {}).items():
+                if n.lower() in room:
+                    room[n.lower()] -= v
+        for how in AFTER:
+            for n, v in [*own.get(how, {}).items(), *self._others_since(how)]:
+                low = n.lower()
+                take = min(v, room.get(low, 0))
+                if take > 0:
+                    items = moved.setdefault(how, {})
+                    name = names.get(low, n)
+                    items[name] = items.get(name, 0) + take
+                    room[low] -= take
+            if how in moved and not moved[how]:
+                del moved[how]
+
+    def _own_since(self, moved: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
+        """Takes out of the farm's `moved` the shards it sold or stored itself since after_base (a
+        script's lines), and gives them."""
+        base = (self.after_base or {}).get(FARMING, {})
+        own: dict[str, dict[str, int]] = {}
+        for how in AFTER:
+            items = moved.get(how, {})
+            for n, v in list(items.items()):
+                before = base.get(how, {}).get(n, 0)
+                if is_shard(n) and v > before:
+                    own.setdefault(how, {})[n] = v - before
+                    items[n] = before
+                    if not before:
+                        del items[n]
+        return own
+
+    def _others_since(self, how: str) -> Generator[tuple[str, int], None, None]:
+        """(item, how many) the other activities sold or stored (how) since after_base."""
+        base = self.after_base or {}
+        for key, part in self.parts.items():
+            if key != FARMING:
+                before = base.get(key, {}).get(how, {})
+                for n, v in part.moved[how].items():
+                    yield n, v - before.get(n, 0)
 
     def deadline(self, at: float) -> None:
         """The run ends at clock time `at` at the latest: its time limit, the clock time its plan
@@ -890,6 +982,7 @@ class Tally:
                 used[n] = -v
         s1: dict[str, Any] = self.sheet or {}
         farming = key == FARMING
+        self._count_after(key, moved, picked)     # (after `picked`: that is the farm's own)
         inside = part.zone_seconds
         if farming and self.doing == FARMING and self.zone_map is not None and self.zone_on:
             inside += max(0.0, end - self.zone_since)        # (the visit under way, as by_map's map)
@@ -901,8 +994,10 @@ class Tally:
             "start": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started)),
             "minutes": round(seconds / 60.0, 1),
             "kills": part.kills, "deaths": part.deaths, "chests": part.chests,
+            "assistant_kills": part.assistant_kills,
             "zone_entries": part.zone_entries, "zone_minutes": round(inside / 60.0, 1),
             "zone_leaves_power": part.zone_leaves_power, "zone_leaves_other": part.zone_leaves_other,
+            **(part.walk if part.walk["own_casts"] else {}),
             "arnebia": sum(d for n, d in changes.items() if n.lower() == ARNEBIA),
             "shards": {n: d for n, d in changes.items() if is_shard(n)},
             "items": {n: d for n, d in changes.items() if n.lower() != ARNEBIA and not is_shard(n)},
@@ -1009,6 +1104,11 @@ class Tally:
             return self.results()
 
 
+def _sold_or_stored(r: Record) -> bool:
+    moved: dict[str, dict[str, int]] = r.get("moved") or {}
+    return any(moved.get(how) for how in AFTER)
+
+
 def _worth(records: list[Record]) -> list[Record]:
     """The records worth keeping: not one of a run where nothing happened (a script that only ran
     the chores), which would only clutter the history."""
@@ -1016,7 +1116,10 @@ def _worth(records: list[Record]) -> list[Record]:
     for r in records:
         empty = not (r.get("kills") or r.get("deaths") or r.get("arnebia") or r.get("picked") or r.get("used")
                      or r.get("contribution") or r.get("experience") or r.get("experience_lost")
-                     or r.get("merit") or r.get("chests") or r.get("levels") or r.get("zone_entries"))
+                     or r.get("merit") or r.get("chests") or r.get("levels") or r.get("zone_entries")
+                     or r.get("assistant_kills")
+                     # (a run carried on inside its After list farms nothing: what it sold or stored)
+                     or (r.get("kind") == FARMING and _sold_or_stored(r)))
         if empty and (_num(r.get("minutes")) < 0.5 or len(records) > 1):
             continue
         out.append(r)
@@ -1405,7 +1508,7 @@ def _combat_sound(c: object) -> bool:
 
 
 NUMBERS = ("contribution", "merit", "experience", "experience_lost", "levels", "arnebia", "paused_minutes",
-           "shard_value", *ZONE_COUNTS)         # the report adds and compares these
+           "shard_value", *ZONE_COUNTS, *WALK_COUNTS)     # the report adds and compares these
 
 
 def _sound(r: Record) -> bool:
@@ -1581,6 +1684,39 @@ def start_stamp(t: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
 
 
+def after_list(bot: Parts) -> None:
+    """The After farming list starts, or the run's script's on_stop (a run that keeps no results:
+    nothing)."""
+    tally: Tally | None = getattr(bot, "tally", None)
+    if tally is not None:
+        tally.after_list_begins()
+
+
+def _left_over(who: str, chain: str | None, start: str) -> dict[str, int]:
+    """The shards (lower case) the saved parts of a run carried on picked up and neither threw away,
+    sold nor stored: what its After farming list may still be selling. A run of one part: none."""
+    if not chain:
+        return {}
+    left: dict[str, int] = {}
+    try:
+        for r in runs(who):
+            if (r.get("chain") != chain and r.get("start") != chain) or r.get("start") == start:
+                continue
+            picked: dict[str, int] = r.get("picked") or {}
+            moved: dict[str, dict[str, int]] = r.get("moved") or {}
+            for n, v in picked.items():
+                if is_shard(n):
+                    left[n.lower()] = left.get(n.lower(), 0) + v
+            for how in OUT:
+                for n, v in (moved.get(how) or {}).items():
+                    if is_shard(n):
+                        left[n.lower()] = left.get(n.lower(), 0) - v
+    except Exception as e:  # noqa: BLE001 - a count of the results: never in the way of the list
+        carry_on(e, "reading the run's earlier parts")
+        return {}
+    return {n: v for n, v in left.items() if v > 0}
+
+
 def whole_run(r: Record) -> tuple[Record, int]:
     """A record of a run carried on after interruptions, added up with its earlier parts (the saved
     records of the same chain): (the whole, how many parts). Any other record: (itself, 1)."""
@@ -1599,13 +1735,15 @@ def add_up(results: Iterable[Record]) -> Record:
     """One result from many (a day, a week) of one kind."""
     results = [upgrade(dict(r)) for r in results]
     total: Record = {"runs": len(results), "minutes": 0.0, "paused_minutes": 0.0, "kills": 0, "deaths": 0, "chests": 0,
+             "assistant_kills": 0,
              "arnebia": 0, "arnebia_in": 0, "arnebia_out": 0, "sales": 0,
              "shards": {}, "shard_value": 0, "contribution": 0, "merit": 0, "experience": 0, "experience_lost": 0,
              "levels": 0, "items": {}, "picked": {}, "used": {}, "moved": {}, "purchases": {}, "level": -1, "xp_needed": -1,
-             "combat": None, "kind": results[0]["kind"] if results else FARMING, **dict.fromkeys(ZONE_COUNTS, 0)}
+             "combat": None, "kind": results[0]["kind"] if results else FARMING, **dict.fromkeys((*ZONE_COUNTS, *WALK_COUNTS), 0)}
     for r in results:
-        for k in ("minutes", "paused_minutes", "kills", "deaths", "chests", "arnebia", "arnebia_in", "arnebia_out", "sales",
-                  "shard_value", "contribution", "merit", "experience", "experience_lost", "levels", *ZONE_COUNTS):
+        for k in ("minutes", "paused_minutes", "kills", "deaths", "chests", "assistant_kills", "arnebia", "arnebia_in",
+                  "arnebia_out", "sales", "shard_value", "contribution", "merit", "experience", "experience_lost", "levels", *ZONE_COUNTS,
+                  *WALK_COUNTS):
             v = r.get(k, 0)
             total[k] += v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
         for k in ("shards", "items", "picked", "used"):
@@ -1750,10 +1888,16 @@ def _time_lines(r: Record) -> list[str]:
         out.append(_("Drop time used: {used} (the game gives {day} a day)", used=_clock(drop), day=_clock(DROP_DAY)))
     if r.get("chests"):
         out.append(_("Chests opened: {n}", n=r["chests"]))
+    if r.get("assistant_kills"):
+        out.append(_("Monsters killed by the secret room assistant: {n}", n=r["assistant_kills"]))
     if r.get("zone_entries"):
         words = _zone_words(r, _clock(r.get("zone_minutes")))
         out.append(_("Danger zones: {entries}, {time} inside, {left}", **words) if words["left"]
                    else _("Danger zones: {entries}, {time} inside", **words))
+    if r.get("pauses_ended"):         # (only where the character's Attack while moving box did something)
+        out.append(_("Casts on the move: {n} of {all}, stopped {s} s each; the server put the character back {back} times",
+                     n=r.get("casts_moving", 0), all=r.get("own_casts", 0), back=r.get("put_back", 0),
+                     s="%.2f" % (_num(r.get("held_ms")) / 1000.0 / max(1.0, _num(r.get("casts_held"))))))
     if "runs" in r:
         out.append(_("Runs: {n}", n=r["runs"]))
     elif "remaining_minutes" in r:
@@ -2020,6 +2164,9 @@ def _tool_report(r: Record, title: str) -> str:
     lines.append(_("Time: {h} h {m} min", h=hours, m=mins))
     if "runs" in r:
         lines.append(_("Runs: {n}", n=r["runs"]))
+    if r.get("assistant_kills"):
+        lines.append(_("Monsters killed by the secret room assistant: {n}", n=r["assistant_kills"]))
+    head = len(lines)
     for label, k in ((_("Arnebia"), "arnebia"), (_("Contribution"), "contribution"),
                      (_("Experience"), "experience")):
         v = r.get(k, 0)
@@ -2038,7 +2185,7 @@ def _tool_report(r: Record, title: str) -> str:
         lines.append(_("Used up:"))
         lines += ["    %s %s" % (_n(v), n) for n, v in used]
     lines += _moved_lines(r.get("moved") or {}, IN + OUT)
-    if len(lines) <= 2 + ("runs" in r):
+    if len(lines) == head:
         lines.append(_("Nothing changed in the bag."))
     return "\n".join(lines)
 
@@ -2105,6 +2252,9 @@ def short(r: Record, drop: int | None = None) -> str:
             bits.append(_("{n} deaths", n=_n(r["deaths"])))
         if r.get("experience_lost"):
             bits.append(_("{n} experience lost", n=_n(r["experience_lost"])))
+        if r.get("assistant_kills"):
+            bits.append(_("1 assistant kill") if r["assistant_kills"] == 1
+                        else _("{n} assistant kills", n=_n(r["assistant_kills"])))
         return ", ".join(bits)
     bits = [_("farmed {time}", time=spoken_time(60 * _num(r.get("farm_minutes"))))]
     if drop is not None:
@@ -2112,6 +2262,9 @@ def short(r: Record, drop: int | None = None) -> str:
     bits.append(_("{n} kills", n=r.get("kills", 0)))
     if r.get("chests"):
         bits.append(_("1 chest opened") if r["chests"] == 1 else _("{n} chests opened", n=r["chests"]))
+    if r.get("assistant_kills"):
+        bits.append(_("1 assistant kill") if r["assistant_kills"] == 1
+                    else _("{n} assistant kills", n=r["assistant_kills"]))
     if r.get("zone_entries"):
         words = _zone_words(r, spoken_time(60 * _num(r.get("zone_minutes"))))
         bits.append(_("zones: {entries}, {time} inside, {left}", **words) if words["left"]

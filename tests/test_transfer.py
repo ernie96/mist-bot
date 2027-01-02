@@ -3,6 +3,7 @@ shaped like the menus read in the game on 2026-11-28."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from unclefarmer.engine import chores, crafting, gembreak, town, transfer
 from unclefarmer.engine.botparts.base import Stopped
 
 SHARD = "Weapon Enhance Crystal Shard"
+EVE = "Eve\x1fS2\x1f300"             # a character of the other server
 
 
 @pytest.fixture
@@ -77,6 +79,30 @@ def payer(w: World) -> Character:
 
 def main(w: World) -> Character:
     return Character(w, MAIN, scan={"class": "Priest", "level": 100})
+
+
+# ---------------------------------------------------------------- two servers
+@pytest.mark.parametrize("side", ["give", "take"])
+def test_a_half_refuses_two_characters_of_different_servers(world: World, side: str) -> None:
+    transfer.save_settings({**transfer.load_settings(), "receiver": EVE})      # the payer is on S1
+    b = payer(world) if side == "give" else Character(world, EVE, scan={"class": "Priest", "level": 100})
+    with pytest.raises(Stopped, match="two different servers, which don't share the Soul Storehouse"):
+        transfer.run(as_bot(b), side)
+    assert world.purchases == 0 and world.bag["Arnebia"] == 1_000_000
+
+
+def test_the_server_the_game_shows_counts_when_the_saved_character_has_none(world: World) -> None:
+    transfer.save_settings({**transfer.load_settings(), "payer": "Hero\x1f100", "receiver": EVE})
+    with pytest.raises(Stopped, match="two different servers"):
+        transfer._lap(as_bot(payer(world)), "give")  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_server_nobody_knows_changes_nothing(world: World) -> None:
+    transfer.save_settings({**transfer.load_settings(), "payer": "Hero\x1f100", "receiver": EVE})
+    lap = transfer._lap(as_bot(Character(world, "Hero\x1f100")), "give")  # pyright: ignore[reportPrivateUsage]
+    assert lap.g.type == BONES
+    assert transfer.two_servers("Hero\x1f100", EVE) is None and transfer.two_servers(PAYER, "Bob\x1f200") is None
+    assert transfer.two_servers(PAYER, MAIN) is None
 
 
 def state() -> transfer.State:
@@ -198,6 +224,32 @@ def test_a_lap_hands_the_pieces_over_and_only_ours_come_out(world: World) -> Non
     assert st.received == w.bag["Arnebia"] - before == 2 * 3 * 4 * 3800 - 2 * 3 * 320
     assert st.pieces == 2 and not st.receiving() and transfer.next_side(st) == "give"
     assert st.gear == 0                                   # nothing in hand: the next lap takes the setting's piece
+
+
+def test_a_repair_on_the_way_is_not_counted_as_money_given_or_received(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    real, due = town.visit, list[Character]()
+
+    def visit(b: Any, *args: Any, **kwargs: Any) -> Any:
+        if due and b is due[0]:                           # the blacksmith, on the way to this NPC
+            due.clear()
+            w.bag["Arnebia"] -= 1000
+            b.gear.spent += 1000
+        return real(b, *args, **kwargs)
+    monkeypatch.setattr(town, "visit", visit)
+    giver = payer(w)
+    giver.gear = SimpleNamespace(spent=0)  # type: ignore[attr-defined]
+    due.append(giver)
+    transfer.give(as_bot(giver))
+    assert not due and state().spent == 1_000_000 - w.bag["Arnebia"] - 1000
+    w.bag.update({"Level 2 Weapon Enhance Crystal": 10, SHARD: 50})
+    taker = main(w)
+    taker.gear = SimpleNamespace(spent=0)  # type: ignore[attr-defined]
+    due.append(taker)
+    before = w.bag["Arnebia"]
+    transfer.take(as_bot(taker))
+    assert not due and state().received == w.bag["Arnebia"] - before + 1000
 
 
 def test_a_purchase_is_checked_by_the_bag_and_the_list_stays_open(world: World) -> None:

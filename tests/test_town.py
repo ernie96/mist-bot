@@ -15,7 +15,7 @@ import re
 import threading
 
 import pytest
-from conftest import as_bot, returning, stand_in, Clock
+from conftest import as_bot, failing, returning, stand_in, Clock
 
 from unclefarmer.clock import CLOCK
 from unclefarmer import knowledge, paths, settings
@@ -459,8 +459,9 @@ def test_needs_strips_the_rule_item_name() -> None:
 def test_nearest_picks_the_cheapest_reachable(monkeypatch: pytest.MonkeyPatch) -> None:
     b = TownBot()
     monkeypatch.setattr(knowledge, "service_npcs", stand_in(knowledge.service_npcs, lambda role: [(1, "A", 5, 5), (2, "B", 9, 9)]))
-    def costs(here_map: int, here_cell: Sequence[float], goal_map: int, *a: object, **k: object) -> tuple[list[str], int]:
-        return (["leg"], {1: 10, 2: 3}[goal_map])
+    def costs(here_map: int, here_cell: Sequence[float], goal_map: int, *a: object,
+              **k: object) -> tuple[list[dict[str, str]], int]:
+        return ([{"do": "walk"}], {1: 10, 2: 3}[goal_map])
     monkeypatch.setattr(town.travel, "plan", costs)
     assert town.nearest(as_bot(b), "storehouse") == (2, "B", 9, 9)
 
@@ -470,8 +471,8 @@ def test_nearest_skips_an_unreachable_npc(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(knowledge, "service_npcs", stand_in(knowledge.service_npcs, lambda role: [(1, "A", 5, 5), (2, "B", 9, 9)]))
 
     def plan(here_map: int, here_cell: Sequence[float], goal_map: int, *a: object,
-             **k: object) -> tuple[list[str] | None, int | None]:
-        return (None, None) if goal_map == 1 else (["leg"], 4)
+             **k: object) -> tuple[list[dict[str, str]] | None, int | None]:
+        return (None, None) if goal_map == 1 else ([{"do": "walk"}], 4)
     monkeypatch.setattr(town.travel, "plan", plan)
     assert town.nearest(as_bot(b), "storehouse") == (2, "B", 9, 9)
 
@@ -485,7 +486,7 @@ def test_nearest_is_none_when_nothing_is_reachable(monkeypatch: pytest.MonkeyPat
 
 def test_nearest_uses_explicit_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
     b = TownBot()
-    monkeypatch.setattr(town.travel, "plan", stand_in(town.travel.plan, returning((["leg"], 1))))
+    monkeypatch.setattr(town.travel, "plan", stand_in(town.travel.plan, returning(([{"do": "walk"}], 1))))
     assert town.nearest(as_bot(b), "r", candidates=[(7, "C", 1, 2)]) == (7, "C", 1, 2)
 
 
@@ -495,9 +496,10 @@ def test_nearest_passes_the_profile_to_the_planner(monkeypatch: pytest.MonkeyPat
                 bag=[{"name": "Hearthstone", "count": 1}])
     seen: dict[str, object] = {}
 
-    def plan(here_map: int, here_cell: Sequence[float], goal_map: int, *a: object, **k: object) -> tuple[list[str], int]:
+    def plan(here_map: int, here_cell: Sequence[float], goal_map: int, *a: object,
+             **k: object) -> tuple[list[dict[str, str]], int]:
         seen.update(k)
-        return (["leg"], 1)
+        return ([{"do": "walk"}], 1)
     monkeypatch.setattr(town.travel, "plan", plan)
     monkeypatch.setattr(knowledge, "service_npcs", stand_in(knowledge.service_npcs, lambda role: [(1, "A", 1, 1)]))
     town.nearest(as_bot(b), "role")
@@ -1973,3 +1975,83 @@ def test_a_sale_that_did_not_happen_is_still_stored(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(town, "deposit", stand_in(town.deposit, lambda b, item, n: stored.append((item, n)) or 2))
     town.unload(as_bot(b))
     assert stored == [("Odd Rock", 2)]
+
+
+# ============================================================ the storehouse of a secret room
+ROOM_STORE: town.Npc = (205, "Ansible Space-Time Storehouse", 111.0, 100.0)
+
+
+def test_a_deposit_at_a_given_storehouse_never_goes_to_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first visit, the menu asked again and the rest on another row: all at the one given."""
+    tb = TownBot(bag=[{"name": "Junk", "count": 5}])
+    tb.dialog = lambda: {"open": 1, "top": menu(opt("deposit item"), opt("Junk"))}
+    visits: list[Any] = []
+    monkeypatch.setattr(town, "visit", stand_in(town.visit, lambda b, role, name=None, candidates=None, back_to=None:
+                                                visits.append(candidates) or "Npc"))
+    answers = [False, True, True]
+    monkeypatch.setattr(town, "open_section", stand_in(town.open_section, lambda b, pattern, keys=False: answers.pop(0)))
+    rows = [2, 3]
+    monkeypatch.setattr(town, "row_count", stand_in(town.row_count, lambda b, item, menu=None: rows.pop(0)))
+    monkeypatch.setattr(town, "pick", stand_in(town.pick, lambda b, pattern, quantity: tb.remove("Junk", quantity or 0) or True))
+    assert town.deposit(as_bot(tb), "Junk", house=ROOM_STORE) == 5
+    assert visits == [[ROOM_STORE]] * 3
+
+
+def _store_at_bot(monkeypatch: pytest.MonkeyPatch, *plan: tuple[str, str, int]) -> tuple[TownBot, list[Any]]:
+    """A bag the manager's rules say plan of, and the deposits made: (item, how many, where)."""
+    b = _unload_bot([{"name": name, "count": n} for name, _a, n in plan])
+    monkeypatch.setattr(bagrules, "plan", stand_in(bagrules.plan, returning(list(plan))))
+    monkeypatch.setattr(bagrules, "learn_weight", stand_in(bagrules.learn_weight, returning(None)))
+    stored: list[Any] = []
+    monkeypatch.setattr(town, "deposit", stand_in(town.deposit, lambda b, item, n=None, house=None:
+                                                  stored.append((item, n, house)) or (n or 0)))
+    monkeypatch.setattr(town, "sell", failing("sold from a secret room"))
+    monkeypatch.setattr(town, "_sell_one_shard", failing("sold from a secret room"))
+    b.throw_item = failing("thrown away by the storehouse trip")  # type: ignore[method-assign]
+    return b, stored
+
+
+def test_only_the_storehouse_list_is_put_away_at_the_room_s_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, stored = _store_at_bot(monkeypatch, ("Rock", "sell", 2), ("Pelt", "store", 3), ("Junk", "throw", 1),
+                              ("Level 1 Ruby Shard", "sell", 4))
+    assert town.store_at(as_bot(b), ROOM_STORE) == 1
+    assert stored == [("Pelt", 3, ROOM_STORE)]
+    assert any("secret room storehouse: 3 Pelt" in line for line in b.spoken)
+
+
+@pytest.mark.parametrize("plan", [(), (("Rock", "sell", 2),), (("Junk", "throw", 1),)])
+def test_nothing_to_store_means_no_walk_to_the_storehouse(
+        monkeypatch: pytest.MonkeyPatch, plan: tuple[tuple[str, str, int], ...]) -> None:
+    b, stored = _store_at_bot(monkeypatch, *plan)
+    monkeypatch.setattr(town, "visit", failing("walked to the storehouse for nothing"))
+    assert town.store_at(as_bot(b), ROOM_STORE) == 0
+    assert stored == [] and b.spoken == []
+
+
+def test_a_full_storehouse_is_told_once_and_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, stored = _store_at_bot(monkeypatch, ("Pelt", "store", 3))
+
+    def full(b: Any, item: str, n: int | None = None, house: town.Npc | None = None) -> int:
+        stored.append(item)
+        town.refused(b).add(item.lower())
+        return 0
+    monkeypatch.setattr(town, "deposit", stand_in(town.deposit, full))
+    assert town.store_at(as_bot(b), ROOM_STORE) == 0 and town.store_at(as_bot(b), ROOM_STORE) == 0
+    assert stored == ["Pelt"]
+    assert sum("the storehouse is full" in line for line in b.spoken) == 1
+
+
+def test_a_storehouse_that_does_not_answer_leaves_the_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, _stored = _store_at_bot(monkeypatch, ("Pelt", "store", 3), ("Hide", "store", 1))
+    asked: list[str] = []
+
+    def silent(b: Any, item: str, n: int | None = None, house: town.Npc | None = None) -> int:
+        asked.append(item)
+        raise Stopped("couldn't talk to Ansible Space-Time Storehouse")
+    monkeypatch.setattr(town, "deposit", stand_in(town.deposit, silent))
+    assert town.store_at(as_bot(b), ROOM_STORE) == 0
+    assert asked == ["Pelt", "Hide"]                          # each item is tried, none stops the visit
+    assert sum("couldn't store" in line for line in b.lines) == 2
+    b.stop_event.set()
+    with pytest.raises(Stopped):
+        town.store_at(as_bot(b), ROOM_STORE)

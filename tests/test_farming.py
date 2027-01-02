@@ -56,7 +56,9 @@ class Farm(FarmingMixin):
     def __init__(self, profile: dict[str, Any] | None=None, modes: dict[str, int] | dict[str, Any] | None=None) -> None:
         self.link = Link(modes)
         self.a = self.link
-        self.p = dict(settings.PROFILE_DEFAULTS)
+        # (the endings on a map without monsters are told apart by the stone: the box "go home with
+        # the hearthstone first" is ticked here, though it is off unless the player ticks it)
+        self.p = dict(settings.PROFILE_DEFAULTS, end_with_hearthstone=True)
         self.p.update(profile or {})
         self.lines: list[str] = []
         self.spoken: list[str] = []
@@ -419,22 +421,24 @@ def test_farm_keeps_the_area_it_was_given(monkeypatch: pytest.MonkeyPatch) -> No
     assert cap["area"] == [1, 2, 3, 4]
 
 
-def test_farm_avoids_bosses_by_default_and_elites_on_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_farm_avoids_elite_and_boss_zones_on_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    # (boss zones while a boss is around, or off the ordinary fields: tests/test_bosszone.py)
     labels(monkeypatch)
-    monkeypatch.setattr(farming.atlas, "monster_area", stand_in(farming.atlas.monster_area, lambda mid: [0, 0, 1, 1]))
+    monkeypatch.setattr(farming.atlas, "kind", stand_in(farming.atlas.kind, lambda mid: "field"))
+    monkeypatch.setattr(farming.atlas, "monster_area", stand_in(farming.atlas.monster_area, lambda mid: [0, 0, 9, 9]))
     monkeypatch.setattr(farming.atlas, "patrol_loop", stand_in(farming.atlas.patrol_loop, lambda mid, variant: None))
     zone_stub(monkeypatch, elite=[(7, 7, 8, 8)], boss=[(2, 2, 3, 3)])
     b = Farm()
     cap = farm_capture(b, map_id=1)
-    assert cap["avoid"] == [(2, 2, 3, 3)]
+    assert cap["avoid"] == []
 
     b2 = Farm()
-    cap2 = farm_capture(b2, map_id=1, avoid_elites=True)
+    cap2 = farm_capture(b2, map_id=1, avoid_elites=True, avoid_bosses=True)
     assert cap2["avoid"] == [(7, 7, 8, 8), (2, 2, 3, 3)]
 
     b3 = Farm()
-    cap3 = farm_capture(b3, map_id=1, avoid_bosses=False)
-    assert cap3["avoid"] == []
+    cap3 = farm_capture(b3, map_id=1, avoid_bosses=True)
+    assert cap3["avoid"] == [(2, 2, 3, 3)] and b3.boss_zone is None      # (the farm is over)
 
 
 def test_farm_on_a_patrol_loop_uses_chase_range(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -762,6 +766,63 @@ def test_finish_in_a_town_uses_no_hearthstone(monkeypatch: pytest.MonkeyPatch) -
     assert b.go_home_calls == [] and b.travels == []
 
 
+# ==================================================================== a tool that didn't move the character
+def tool_at_start(monkeypatch: pytest.MonkeyPatch, **over: Any) -> tuple[Farm, list[bool]]:
+    """A Tools job's end, the character where it was started: on monster ground, with a hearthstone."""
+    labels(monkeypatch)
+    off: list[bool] = []
+    monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: off.append(True)))
+    zone_stub(monkeypatch)
+    monkeypatch.setattr(Farm, "spawns", True)
+    b = Farm()
+    b.tool_run = True
+    b.start_place = (1, 5, 5)
+    b.hearthstone = True
+    for key, value in over.items():
+        setattr(b, key, value)
+    return b, off
+
+
+@pytest.mark.parametrize("cell", [(5, 5), (7, 6)])
+def test_a_tool_that_did_not_move_the_character_leaves_it_there(
+        monkeypatch: pytest.MonkeyPatch, cell: tuple[int, int]) -> None:
+    b, off = tool_at_start(monkeypatch, start_place=(1, *cell))
+    b.finish()
+    assert b.go_home_calls == [] and b.travels == [] and b.leave_calls == [] and off == [True]
+    assert any("didn't move the character" in line for line in b.lines)
+
+
+@pytest.mark.parametrize("end", [("hearthstone",), ("safe",), ("place", 9, (1, 2))])
+def test_an_end_place_the_player_named_is_still_gone_to(
+        monkeypatch: pytest.MonkeyPatch, end: tuple[Any, ...]) -> None:
+    b, _off = tool_at_start(monkeypatch, end_place=end)
+    b.finish()
+    assert b.go_home_calls == [1] or b.travels == [(9, (1, 2))]
+
+
+@pytest.mark.parametrize("over", [{"tool_run": False}, {"farmed": True}, {"start_place": (1, 30, 40)}])
+def test_a_plan_a_tool_that_farmed_or_moved_ends_as_before(
+        monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]) -> None:
+    b, _off = tool_at_start(monkeypatch, **over)
+    b.finish()
+    assert b.go_home_calls == [1] and not any("didn't move the character" in line for line in b.lines)
+
+
+def test_a_tool_that_left_the_map_is_brought_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, _off = tool_at_start(monkeypatch, start_place=(5, 5, 5))
+    monkeypatch.setattr(Farm, "spawns", False)
+    b.finish()
+    assert b.travels == [(5, (5, 5))]
+
+
+def test_a_tool_in_a_dungeon_keeps_the_dungeons_own_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, _off = tool_at_start(monkeypatch)
+    monkeypatch.setattr(farming.dungeonhold, "kept", returning(True))
+    monkeypatch.setattr(farming.dungeonhold, "applies", returning(False))
+    b.finish()
+    assert b.go_home_calls == [1]
+
+
 # ==================================================================== finish
 def test_finish_here_stays(monkeypatch: pytest.MonkeyPatch) -> None:
     labels(monkeypatch)
@@ -1019,7 +1080,7 @@ def test_an_end_on_the_hearthstone_needs_no_stones_box(monkeypatch: pytest.Monke
 
 def test_the_end_run_with_the_hearthstone_box_decides_a_safe_ending_not_the_stones_box(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pinned as it is: the player's own box "To end on a map without monsters, go home with the hearthstone first" (ticked unless changed) is what
+    """Pinned as it is: the player's own box "To end on a map without monsters, go home with the hearthstone first" is what
     sends a "safe" ending home with the stone, the stones box unticked or not."""
     labels(monkeypatch)
     monkeypatch.setattr(farming.beasts, "off", stand_in(farming.beasts.off, lambda b: None))
@@ -1036,7 +1097,7 @@ def test_the_end_run_with_the_hearthstone_box_decides_a_safe_ending_not_the_ston
 def test_a_fallback_ending_goes_home_with_the_stone_whatever_the_stones_box_says(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Pinned as it is: a start that was not read falls back on the nearest map without monsters, and
-    "To end on a map without monsters, go home with the hearthstone first" (ticked unless changed) takes the
+    "To end on a map without monsters, go home with the hearthstone first", ticked, takes the
     stone for it, the stones box unticked or not and the run's stop whatever it was, a stuck walk the stones box
     kept from the stone included (tests/test_stone_stop.py)."""
     labels(monkeypatch)
@@ -1221,7 +1282,8 @@ def test_the_loop_wanders_without_the_no_go_when_nothing_else_turns_up() -> None
     b.random_cell = random_cell
     run_loop(b, avoid=[(1, 1, 2, 2)])
     assert b.walk_calls == [(7, 7)]
-    assert calls == [{"clear_of": [], "keep_out": [(1, 1, 2, 2)]}, {}]
+    shut = {"clear_of": [], "keep_out": [(1, 1, 2, 2)]}
+    assert calls == [shut, shut, {"clear_of": []}, {}]        # within reach, then over the whole map
 
 
 def test_random_cell_gives_up_after_many_tries(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -80,6 +80,7 @@ class Bot(TravelMixin):
         self.hotkeys: dict[str, str] = {}
         self.walk_only = False
         self.traveling = False
+        self.beasts_refused: dict[int, float] = {}
         self.save_profile = lambda p: self.saved.append(dict(p))
         self.game_mode = 2                      # the target mode the game is in (mem modes)
         self.a = JsonOnly(lambda line: {"target": self.game_mode} if line == "mem modes" else {})
@@ -343,6 +344,19 @@ def test_travel_returns_at_once_when_already_on_the_goal_with_no_cell(monkeypatc
     b._map = 1041
     monkeypatch.setattr(travel_mod, "plan", stand_in(travel_mod.plan, failing("plan() should not run")))
     b._travel(1041, None, set())
+
+
+@pytest.mark.parametrize("mid, mounted", [(1001, True), (205, False)])     # 205: a secret room
+def test_a_walk_inside_a_secret_room_takes_no_beast(monkeypatch: pytest.MonkeyPatch, mid: int,
+                                                    mounted: bool) -> None:
+    b = Bot()
+    b._map = mid
+    asked: list[str] = []
+    monkeypatch.setattr(beasts, "ensure", stand_in(beasts.ensure, lambda b, purpose: asked.append(purpose)))
+    monkeypatch.setattr(travel_mod, "plan",
+                        stand_in(travel_mod.plan, returning([{"do": "walk", "map": 1041, "cell": [7, 8]}])))
+    b._travel(1041, None, set())
+    assert b.walked == [(7, 8)] and bool(asked) is mounted
 
 
 def test_travel_walks_the_last_stretch_and_stops(monkeypatch: pytest.MonkeyPatch) -> None:

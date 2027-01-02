@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .. import jsonio as json, keepkeys, paths, settings
 from ..i18n import N_, _
-from . import chores, crafting, gembreak, menus, town
+from . import chores, crafting, gembreak, menus, smith, town
 from .botparts.base import Stopped
 
 if TYPE_CHECKING:
@@ -295,6 +295,17 @@ def save_settings(cfg: Mapping[str, Any]) -> None:
 
 def pair_key(payer: str, receiver: str) -> str:
     return "%s>%s" % (payer, receiver)
+
+
+def two_servers(payer: str, receiver: str) -> str | None:
+    """Why the transfer can't go from payer to receiver: they are on two different servers, and the Soul
+    Storehouse is not shared between them. None when they are on one, or when a server isn't known."""
+    here, there = settings.profile_server(payer), settings.profile_server(receiver)
+    if not here or not there or here == there:
+        return None
+    return _("The arnebia transfer can't go from {payer} to {main}: they are on two different servers, which "
+             "don't share the Soul Storehouse.", payer=settings.profile_display(payer),
+             main=settings.profile_display(receiver))
 
 
 @dataclass
@@ -1341,6 +1352,12 @@ def _lap(b: Bot, side: str) -> Lap:
         raise Stopped(_("{name} is logged in, not {who}: the transfer's {side} is that character's",
                         name=settings.profile_display(key) if key else "?", who=settings.profile_display(who),
                         side=_("payer") if side == "give" else _("main character")))
+    pair_of = {"give": cfg["payer"], "take": cfg["receiver"]}
+    if settings.profile_server(key):       # (the game's own word on its server counts, the saved one may lack it)
+        pair_of[side] = key
+    apart = two_servers(pair_of["give"], pair_of["take"])
+    if apart:
+        raise Stopped(apart)
     if int(getattr(b, "agent_version", 0) or 0) < CHOOSE_AGENT:
         raise Stopped(_("the arnebia transfer needs the newer agent: close Mist World and open it again"))
     pair = pair_key(cfg["payer"], cfg["receiver"])
@@ -1368,7 +1385,7 @@ def give(b: Bot) -> str:
     """The payer's half of a lap. What it ended on (the window says it)."""
     lap = _lap(b, "give")
     st, cfg, g = lap.st, lap.cfg, lap.g
-    start = _purse(b)
+    start, fees = _purse(b), smith.spent(b)
     back: Callable[[], None] = lambda: None
     try:
         # this half's reserve, not the Gem Maker's - and only this half's: a script's restock after it reads the
@@ -1391,7 +1408,7 @@ def give(b: Bot) -> str:
         try:
             end = _purse(b)
             if start is not None and end is not None:
-                st.spent += max(0, start - end)
+                st.spent += max(0, start - end - (smith.spent(b) - fees))    # a repair on the way isn't given
             lap.save()
         finally:
             back()
@@ -1475,7 +1492,7 @@ def take(b: Bot) -> str:
     """The main character's half of a lap. What it ended on."""
     lap = _lap(b, "take")
     st = lap.st
-    start = _purse(b)
+    start, fees = _purse(b), smith.spent(b)
     back: Callable[[], None] = lambda: None
     try:
         # the Gem Craftsman's fees come out of what the shards bring: none of the main character's
@@ -1493,8 +1510,8 @@ def take(b: Bot) -> str:
             st.gear = 0                               # nothing in hand: the next lap takes the setting's piece
         st.note = ""
         now = _purse(b)
-        return _("the main character has {n} arnebia from the transfer so far",
-                 n=st.received + max(0, (now or 0) - (start or 0)))
+        more = (now or 0) - (start or 0) + smith.spent(b) - fees      # (a repair on the way was not the transfer's)
+        return _("the main character has {n} arnebia from the transfer so far", n=st.received + max(0, more))
     except Stopped as e:
         st.note = str(e)
         raise
@@ -1502,7 +1519,7 @@ def take(b: Bot) -> str:
         try:
             end = _purse(b)
             if start is not None and end is not None:
-                st.received += max(0, end - start)
+                st.received += max(0, end - start + smith.spent(b) - fees)
             lap.save()
         finally:
             back()

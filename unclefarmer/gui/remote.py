@@ -322,18 +322,29 @@ class RemoteControl:
     # ---------------------------------------------------------------------------- looking
     def t_status(self, args: dict[str, Any]) -> Result:
         games = self.t_list_games({})[1]
+        waiting = self.ui(self.waiting_scripts)
         folder = self.w.s.get("game_folder", "")
         data = {"version": __version__, "games": games, "plans": len(plans.names()),
                 "scripts": len(plans.script_names()), "agent": gameinstall.status(folder),
                 "game_folder": folder, "raw_agent_commands": bool(self.w.s.get("mcp_raw_agent")),
-                "last_log_line": self.w.event_seq}
+                "last_log_line": self.w.event_seq, "waiting_for_a_game": waiting}
         lines = ["Uncle Farmer %s. Agent: %s." % (__version__, data["agent"]), self.games_text(
             [(g["pid"], g["profile"], g["map"]) for g in games])]
         for g in games:
             if g["running"]:
                 lines.append("%s: %s%s - %s" % (g["character"], g["running"], " (paused)" if g["paused"] else "",
                                                  g["activity"]))
+            elif g["waits_to_log_in"]:
+                lines.append("Game %d waits to log back in: %s" % (g["pid"], g["waits_to_log_in"]))
+        lines += ["%s waits for %s's game to open" % (row["script"], row["character"])
+                  for row in waiting]
         return "\n".join(lines), data
+
+    def waiting_scripts(self) -> list[dict[str, str]]:
+        """UI thread: the scripts the player started whose character's game is still being opened."""
+        from .mainparts.runs import login_starts
+        return [{"character": settings.profile_display(key), "script": wait.item[1]}
+                for key, wait in login_starts(self.w).items()]
 
     def wait_left(self, pid: int) -> int | None:
         """Minutes left of a wait with the character logged out, or None (UI thread)."""
@@ -351,7 +362,8 @@ class RemoteControl:
                             "server": settings.profile_server(name) if name else None, "map": where,
                             "running": run.title if run else None, "kind": getattr(run, "kind", None) if run else None,
                             "paused": self.w.is_paused(pid), "activity": self.w.last_line.get(pid, ""),
-                            "logged_out_minutes_left": self.wait_left(pid)})
+                            "logged_out_minutes_left": self.wait_left(pid),
+                            "waits_to_log_in": logout.account_held(self.w.waiting_bot(pid))})
             return out
         games = self.ui(read)
         return self.games_text([(g["pid"], g["profile"], g["map"]) for g in games]), games
@@ -646,9 +658,11 @@ class RemoteControl:
     def t_start_plan(self, args: dict[str, Any]) -> Result:
         kind = args.get("type") if args.get("type") in ("plan", "script", "tool", "trigger") else None
         item = self.item(str(args["name"]), kind) if args.get("name") else None
-        if args.get("character") and args.get("game") in (None, ""):
-            key = self.character({"character": args["character"]})
-            found, waiting = self.ui(self.w.automatic_login_window, key)
+        named = self.login_named(item)          # a script's `login` line: it runs in that character's game
+        if named or (args.get("character") and args.get("game") in (None, "")):
+            key = named or self.character({"character": args["character"]})
+            self.need_free_account(key, args.get("confirm") is True)
+            found, waiting = self.ui(self.game_for, key, self.pid(args) if args.get("game") not in (None, "") else None)
             if found is None:
                 return "Waiting: %s. Call start_plan again in about 30 seconds." % (waiting or "no game yet"), {
                     "waiting": True}
@@ -673,14 +687,61 @@ class RemoteControl:
             raise ToolError(answer or "It didn't start.")
         return answer or "Started.", {"pid": pid, "running": run.title}
 
+    def login_named(self, item: tuple[str, str] | None) -> str | None:
+        """The character a script's `login` line names, by its settings key; None without one. Something wrong
+        with the script is said by the start itself."""
+        from .mainparts.runs import run_text_and_profile
+        if item is None or item[0] != "script":
+            return None
+        _text, login, problem = run_text_and_profile(item, None)
+        return login if login and not problem else None
+
+    def game_for(self, key: str, picked: int | None) -> tuple[int | None, str]:
+        """UI thread: the game to start this character in, opened when there is none: (pid, why it waits).
+        picked: the game the call named, used when it is at the login screen."""
+        from .mainparts.runs import signed_out_games, waiting_games
+        if picked is not None:
+            self.w.refresh_games()
+            waits = waiting_games(self.w)
+            there = [*(g[1] for g in self.w.games), *waits.values(), *(r.profile for r in self.w.runs.values())]
+            if (picked in signed_out_games(self.w, key, waits)
+                    and not any(settings.is_profile_of(name, key) for name in there)):
+                return picked, ""
+        return self.w.automatic_login_window(key)
+
+    def need_free_account(self, key: str, anyway: bool) -> None:
+        """The game lets an account in once on each server: logging this character in would put another one of
+        its account out of the game. By hand the window asks Yes or No; here confirm=true is the Yes."""
+        from .mainparts.runs import account_user
+        if anyway:
+            return
+
+        def user() -> str | None:
+            self.w.refresh_games()
+            there = [*(g[1] for g in self.w.games), *(r.profile for r in self.w.runs.values())]
+            if any(settings.is_profile_of(name, key) for name in there):
+                return None                     # in a game already: no login comes of it
+            return account_user(self.w, key)
+        other = self.ui(user)
+        if other:
+            raise ToolError("%s is using the same account: logging %s in would put %s out of the game. Ask the "
+                            "player, then call again with confirm=true." % (other, settings.profile_display(key), other))
+
     def t_stop(self, args: dict[str, Any]) -> Result:
-        from .mainparts.runs import stoppable
+        from .mainparts.runs import login_starts, stoppable_there
         pid = self.pid(args)
         if self.run_on(pid) is None:
-            if self.ui(stoppable, self.w, pid):      # a character chain or arnebia transfer between two runs
-                self.ui(self.w.stop, pid)
-                return "Stopped the character chain or arnebia transfer on game %d." % pid, None
-            return "No bot is running on game %d." % pid, None
+            def end_waiting() -> str | None:
+                # one in this game: a chain or transfer between two runs, a wait with no run, a look at a silent game
+                if stoppable_there(self.w, pid):
+                    self.w.stop(pid)
+                    return ("Stopped what was waiting on game %d (a character chain, an arnebia transfer, a wait "
+                            "logged out or a lost run)." % pid)
+                if login_starts(self.w):
+                    self.w.cancel_login_starts()
+                    return "The script waiting for its character's game won't start."
+                return None
+            return self.ui(end_waiting) or "No bot is running on game %d." % pid, None
         self.ui(self.w.stop, pid)
         return "Stopping game %d's run (it ends the safe way; wait_for_run waits for it)." % pid, None
 
@@ -766,7 +827,10 @@ class RemoteControl:
                 raise ToolError("The transfer spends the payer's arnebia (some is lost on the way): it needs "
                                 "confirm=true. Ask the player first.")
             pid = self.pid(args)
-            return self.ui(self.w.start_transfer, pid), {"pid": pid}
+            answer = self.ui(self.w.start_transfer, pid)
+            if self.ui(lambda: getattr(self.w, "transfer_job", None)) is None:
+                raise ToolError(answer)                 # (two servers, a bot going there, nothing set up)
+            return answer, {"pid": pid}
         if action == "stop":
             return ("Stopped the arnebia transfer." if self.ui(self.w.cancel_transfer) else
                     "No arnebia transfer is going."), None
@@ -826,6 +890,10 @@ class RemoteControl:
     def t_log_back_in_now(self, args: dict[str, Any]) -> Result:
         pid = self.pid(args)
         bot = self.ui(lambda: self.w.waiting_bot(pid))
+        held = logout.account_held(bot)
+        if held:            # never over another character of the account, as the button
+            raise ToolError("Game %d still waits to log back in: %s. It logs in by itself once that is over." % (
+                pid, held))
         if bot is None or not logout.cut_short(bot):
             raise ToolError("Game %d isn't logged out for a while." % pid)
         self.ui(self.w.sync_pause)

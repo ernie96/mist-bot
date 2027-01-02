@@ -171,6 +171,51 @@ def gained_keys(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
     return set(after) - set(before)
 
 
+@pytest.mark.parametrize("use, share, train", [("off", False, False), ("share", True, False),
+                                              ("train", False, True), ("both", True, True)])
+def test_the_secret_room_shows_what_its_use_needs(frame: Any, use: str, share: bool, train: bool) -> None:
+    from unclefarmer.engine import chores as engine
+    from unclefarmer.gui import chores
+    stable("Hero", {"attack_keys": ["j"], "pk_mode": 2,
+                    "chores": {"secret_room": False, "share_trips": True, "practice_minutes": 30}})
+    d = chores.ChoresDialog(frame, "Hero")
+    try:
+        d.use.SetSelection(engine.ROOM_USES.index(use))
+        d.use.GetEventHandler().ProcessEvent(wx.CommandEvent(wx.wxEVT_CHOICE, d.use.GetId()))
+        for ctrl in (d.share_with, d.share_anyone, d.trips, d.lead):
+            assert ctrl.IsThisEnabled() is share
+        assert d.minutes.IsThisEnabled() is train
+        assert d.room.IsThisEnabled() and d.assistant.IsThisEnabled()     # practising for want of potions uses them
+        save(d)
+    finally:
+        d.Destroy()
+    kept = parsed(profile_path())["chores"]                   # a greyed choice is kept, not lost
+    assert kept["room_use"] == use and kept["secret_room"] is share
+    assert kept["share_trips"] is True and kept["trip_lead"] == 10
+    # sharing only: no minutes for an older version to practise, kept for when practising is chosen again
+    assert (kept["practice_minutes"], kept["practice_kept"]) == ((0, 30) if use == "share" else (30, 0))
+    d = chores.ChoresDialog(frame, "Hero")
+    try:
+        assert d.minutes.GetValue() == 30
+    finally:
+        d.Destroy()
+
+
+def test_practising_with_no_minutes_is_not_saved(frame: Any) -> None:
+    from unclefarmer.engine import chores as engine
+    from unclefarmer.gui import chores
+    stable("Hero", {"attack_keys": ["j"], "pk_mode": 2})
+    SAID.clear()
+    d = chores.ChoresDialog(frame, "Hero")
+    try:
+        d.use.SetSelection(engine.ROOM_USES.index("train"))
+        save(d)
+    finally:
+        d.Destroy()
+    assert any("how many minutes" in str(line) for line in SAID)
+    assert "chores" not in parsed(profile_path())
+
+
 def test_the_button_these_tests_press_really_saves(frame: Any) -> None:
     """The control of the other tests: a value changed in a window before the same button is pressed is in the
     file afterwards (so "nothing changed" above is not a window that never wrote)."""
@@ -178,8 +223,9 @@ def test_the_button_these_tests_press_really_saves(frame: Any) -> None:
     stable("Hero", {"attack_keys": ["j"], "pk_mode": 2})
     d = chores.ChoresDialog(frame, "Hero")
     try:
-        d.rebirths.SetValue(1)
-        d.chest_count.SetValue(1)
+        d.rebirth.SetSelection(1)
+        d.chests.SetSelection(1)
+        d.pet.SetValue("Pixie mimi")
         save(d)
     finally:
         d.Destroy()
@@ -387,9 +433,9 @@ PLAN: dict[str, Any] = {
     "stop_when_item": "", "stop_when_item_below": 0, "drop_keep_minutes": 20, "level_keep_xp": 0,
     "end": {"how": "start"},
     "spots": [{"map": 5121, "minutes": 40, "kills": 0, "drop_minutes": 0, "patrol": "random", "area": None, "only": "",
-               "skip": "", "elites": "fight", "points": [], "nogo": []},
+               "skip": "", "elites": "fight", "bosses": "seen", "points": [], "nogo": []},
               {"map": 5281, "minutes": 30, "kills": 0, "drop_minutes": 0, "patrol": "random", "area": [1, 2, 30, 40],
-               "only": "", "skip": "", "elites": "avoid", "points": [], "nogo": [[5, 6, 3]]}]}
+               "only": "", "skip": "", "elites": "avoid", "bosses": "avoid", "points": [], "nogo": [[5, 6, 3]]}]}
 
 
 def test_the_plan_window_saves_the_players_plan_exactly_as_it_was(frame: Any) -> None:

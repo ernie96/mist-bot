@@ -84,7 +84,8 @@ One command per line; `#` starts a comment. Blocks end with `end`.
     walk <x> <y>                     walk to a cell on the current map
     farm [map=<map>] [minutes=N] [kills=N] [patrol=random|full|quick|short|points] [area=x1,y1,x2,y2]
          [points=x,y;x,y;...] [nogo=x,y,radius;...]
-         [only=<names>] [skip=<names>] [elites=fight|avoid] [until=<condition>]
+         [only=<names>] [skip=<names>] [elites=fight|avoid] [bosses=seen|avoid]
+         [until=<condition>]
                                      farm until a limit is reached (no limit = until stopped);
                                      until= takes the rest of the line, so it goes last;
                                      map=best: the best field map for the character's level now
@@ -171,7 +172,7 @@ END_WORDS = ("start", "safe", "hearthstone", "here")
 COMMANDS = ("login", "end_at", "keep_drop", "keep_level", "travel", "go", "talk", "choose", "visit", "restock", "gem_maker", "gem_breaker", "potion_maker", "craft_equipment", "triggers", "enhance", "chores", "bounties", "construction_scan", "gather", "lose_xp", "dungeon", "sell_collection", "buy_collection", "market", "transfer", "sell_shards", "clean_bag", "update_shard_prices", "store_items", "survey", "follow", "come", "buy", "sell", "withdraw", "deposit", "walk", "farm", "key", "hold", "wait", "say", "set", "heal", "hearthstone", "manage_team",
             "stop_when", "stop", "break", "call", "elif", "else", "end",
             "sound_watch", "sound_mute", "sound_wait", keyboard.COMMAND, "chat", "use", "wait_until") + BLOCKS
-FARM_OPTIONS = ("map", "minutes", "kills", "patrol", "area", "points", "nogo", "only", "skip", "elites", "until")
+FARM_OPTIONS = ("map", "minutes", "kills", "patrol", "area", "points", "nogo", "only", "skip", "elites", "bosses", "until")
 MOST_POINTS = 10          # a farm's own patrol points (patrol=points)
 VARIABLES = ("hp", "maxhp", "hp_pct", "mp", "maxmp", "mp_pct", "level", "map", "map_name", "x", "y",
              "kills", "minutes", "clock", "monsters", "arnebia_gained", "contribution_gained", "xp_gained",
@@ -906,7 +907,11 @@ def _prep_chores(node: Node, rest: str, n: int):
             continue
         if not w.lower().startswith("only="):
             raise ScriptError(n, _("write it as: chores [check] [only=bank,donation]"))
-        only += [x.strip().lower() for x in w[5:].split(",") if x.strip()]
+        named = [x.strip().lower() for x in w[5:].split(",") if x.strip()]
+        if not named:                   # (an empty "only=" ran every chore)
+            raise ScriptError(n, _("only= names no chore: write one after it, with no space (there are: {all}), "
+                                   "or take only= out to do every chore", all=", ".join(chores.CHORES)))
+        only += named
     unknown = [x for x in only if x not in chores.CHORES]
     if unknown:
         raise ScriptError(n, _("no such chore: {names} (there are: {all})", names=", ".join(unknown),
@@ -1150,7 +1155,7 @@ def _farm_cells(text: str, n: int, size: int, what: str) -> list[list[int]]:
 
 
 def _farm_choices(opts: dict[str, Any], n: int):
-    for word in ("patrol", "elites"):
+    for word in ("patrol", "elites", "bosses"):
         if word in opts:
             opts[word] = str(opts[word]).strip().lower()      # random, Random: the same word
     if "points" in opts and "patrol" not in opts:
@@ -1163,6 +1168,8 @@ def _farm_choices(opts: dict[str, Any], n: int):
         raise ScriptError(n, _("points is x,y;x,y;... (up to 10)"))
     if opts.get("elites", "fight") not in ("fight", "avoid"):
         raise ScriptError(n, _("elites is fight or avoid"))
+    if opts.get("bosses", "seen") not in ("seen", "avoid"):
+        raise ScriptError(n, _("bosses is seen or avoid"))
     for rx in ("only", "skip"):
         if rx in opts:
             try:
@@ -1346,7 +1353,8 @@ class Runner:
         else:
             mp, maxmp = -1, sheet.get("maxmp", -1)      # an old sheet's MP says nothing of now
         names: dict[str, Any] = dict(self.vars)
-        names.update(hp=hp, maxhp=top, hp_pct=round(100.0 * hp / top, 1), mp=mp, maxmp=maxmp,
+        # (hp_pct by our own maximum, as potions go: a Swift beast's empty HP is no injury)
+        names.update(hp=hp, maxhp=top, hp_pct=round(b.own_hp_share(me), 1), mp=mp, maxmp=maxmp,
                      mp_pct=round(100.0 * mp / maxmp, 1) if maxmp > 0 and mp >= 0 else -1, level=sheet.get("level", -1),
                      map=snap_map.get("id"), map_name=snap_map.get("name"), x=me["x"], y=me["y"],
                      kills=b.kills + self.kills_before, minutes=round(b.minutes() + self.minutes_before, 2),
@@ -1469,7 +1477,12 @@ class Runner:
             for f in list(self.trail):
                 g = {k: v for k, v in list(f.items()) if not k.startswith("_")}
                 if "_farm_at" in f:
-                    g["farm_minutes"] = round(float(f.get("_farm_m0", 0.0)) + (now - float(f["_farm_at"])) / 60.0, 2)
+                    # (a farm over for want of potions is followed by practice in a secret room, inside the
+                    # same line: that time isn't farmed, else a run carried on took the line for done)
+                    at = float(f["_farm_at"])
+                    over: float | None = getattr(b, "farm_over_at", None)
+                    end = over if over is not None and over >= at else now
+                    g["farm_minutes"] = round(float(f.get("_farm_m0", 0.0)) + (end - at) / 60.0, 2)
                     g["farm_kills"] = int(f.get("_farm_k0", 0)) + b.kills - int(f["_farm_kills"])
                 frames.append(g)
         except (RuntimeError, KeyError, TypeError, ValueError):
@@ -1611,6 +1624,10 @@ class Runner:
         if not self.on_stop:
             self._on_stop_over()
             return
+        # on_stop is the run's own "After farming" (where Run, Autopilot's script of the day has those
+        # steps): what it sells or stores of the farm's shards counts for the farm too, as that list's
+        if self.main_run and getattr(self.bot, "farmed", False):
+            stats.after_list(self.bot)
         if not self._resumed_past_on_stop():
             self.bot.log(_("running on_stop"))
         self.bot.watches = []
@@ -1895,7 +1912,10 @@ class Runner:
                     b.log(_("Could not release sound listening; it is released when the connection closes."))
 
     def _do_travel(self, node: Node, b: Bot, o: dict[str, Any]):
-        b.travel(o["map"], o.get("cell"))
+        b.__dict__["trip_said_by_caller"] = True
+        short = b.travel(o["map"], o.get("cell"))
+        if short:
+            b.walk_gave_up(short)       # said; the script goes on as before
 
     def _do_go(self, node: Node, b: Bot, o: dict[str, Any]):
         if o.get("dungeon"):
@@ -1915,10 +1935,14 @@ class Runner:
 
     def _do_come(self, node: Node, b: Bot, o: dict[str, Any]):
         answer = follow.come_to(b, o["player"], o.get("map"), o.get("cell"))
+        short = getattr(b, "come_short", False)         # (our walk to them gave up: follow.come_to)
         b.log(answer)
+        if short:
+            b.walk_gave_up(_("couldn't get to {npc}", npc=o["player"]))
         tell: Callable[[str], None] | None = getattr(b, "tell", None)   # a bot in the tests may have none
         if tell:
             tell(answer)
+            b.__dict__["short_told"] = bool(short)      # (they have the whole answer: no "Stopped: ..." too)
 
     def _do_survey(self, node: Node, b: Bot, o: dict[str, Any]):
         survey.survey(b, o["scope"], brief=o["brief"])
@@ -1990,7 +2014,9 @@ class Runner:
             raise Stopped(_("no menu entry like \"{want}\"", want=menus.readable(o["pattern"])))
 
     def _do_walk(self, node: Node, b: Bot, o: dict[str, Any]):
-        b.walk_to(o["cell"])
+        mid = b.map_id()        # (before: a way out of a stuck walk may take us off the map)
+        if b.walk_to(o["cell"]) == "stuck":
+            b.walk_gave_up(b.short_walk_line(mid, o["cell"]))    # said; the script goes on as before
 
     def _do_key(self, node: Node, b: Bot, o: dict[str, Any]):
         b.key(o["key"], o["ms"])
@@ -2118,7 +2144,7 @@ class Runner:
             b.farm(mid, area=o.get("area"), minutes=minutes - done_minutes if minutes else 0,
                    kills=kills - done_kills if kills else 0,
                    only=o.get("only", ""), skip=o.get("skip", ""), patrol=o.get("patrol", "random"),
-                   avoid_elites=o.get("elites") == "avoid",
+                   avoid_elites=o.get("elites") == "avoid", avoid_bosses=o.get("bosses") == "avoid",
                    until=(lambda: bool(self.value(until, node.line))) if until is not None else None,
                    nogo=o.get("nogo") or (), points=o.get("points") or ())
         except FarmRefused as e:
@@ -2232,13 +2258,19 @@ class _Lazy:
     def __index__(self) -> int: return self._v()
 
 
-def check(text: str) -> str | None:
-    """None if the script reads correctly, else the error message."""
+def mistake(text: str) -> ScriptError | None:
+    """None if the script reads correctly, else its first error, which holds its line."""
     try:
         parse(text)
-        return None
     except ScriptError as e:
-        return str(e)
+        return e
+    return None
+
+
+def check(text: str) -> str | None:
+    """None if the script reads correctly, else the error message."""
+    e = mistake(text)
+    return None if e is None else str(e)
 
 
 def login_target(text: str) -> str | None:

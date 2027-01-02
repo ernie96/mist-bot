@@ -482,6 +482,7 @@ class ChainWindow(FullWindow):
         self.transfer_job: Any = None
         self.chain_started: list[int | None] = []
         self.transfer_started: list[int | None] = []
+        self.transfer_refused = ""
 
     def start_chain(self, pid: int | None = None) -> str:
         self.chain_started.append(pid)
@@ -497,6 +498,9 @@ class ChainWindow(FullWindow):
 
     def start_transfer(self, pid: int | None = None) -> str:
         self.transfer_started.append(pid)
+        if self.transfer_refused:
+            return self.transfer_refused
+        self.transfer_job = SimpleNamespace(pid=pid, side="payer")
         return "Starting the arnebia transfer."
 
     def cancel_transfer(self, why: str | None = None) -> bool:
@@ -535,7 +539,10 @@ def test_the_arnebia_transfer_needs_confirm_to_start(piped: Callable[[Window], m
     no = b.call("arnebia_transfer", {"action": "start"})
     assert no["ok"] is False and "confirm=true" in no["text"] and w.transfer_started == []
     assert b.call("arnebia_transfer", {"action": "start", "confirm": True})["ok"] is True
-    assert w.transfer_started == [os.getpid()]
+    w.transfer_job, w.transfer_refused = None, "Kim is on S1 and Simchar on S2"         # never answered as started
+    refused = b.call("arnebia_transfer", {"action": "start", "confirm": True})
+    assert refused["ok"] is False and "on S1" in refused["text"]
+    assert w.transfer_started == [os.getpid()] * 2
     assert "No arnebia transfer" in b.call("arnebia_transfer", {"action": "stop"})["text"]
 
 
@@ -701,6 +708,7 @@ class WaitingBot:
         import queue
         self.requests: queue.Queue[Any] = queue.Queue()
         self.waiting_until: float | None = None
+        self.account_held: str | None = None
         self.wait_cut = threading.Event()
 
     def log(self, line: str, speak: bool = False) -> None:
@@ -731,6 +739,97 @@ def test_log_out_for_waits_inside_a_run_and_log_back_in_now_ends_it(
     assert b.call("list_games", {})["data"][0]["logged_out_minutes_left"] == 12
     assert b.call("log_out_for", {"minutes": 5, "confirm": True})["ok"] is False        # already out
     assert b.call("log_back_in_now", {})["ok"] is True and bot.wait_cut.is_set()
+
+
+def test_a_wait_held_by_the_account_says_why_and_is_not_cut_short(
+        piped: Callable[[Window], mcpserver.Bridge], tmp_path: Path) -> None:
+    w = FullWindow(os.getpid(), "Simchar", str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    bot = WaitingBot()
+    bot.account_held = "Other is using the same account"
+    w.waiting = bot
+    b = piped(w)
+    assert b.call("list_games", {})["data"][0]["waits_to_log_in"] == "Other is using the same account"
+    assert "waits to log back in: Other is using" in b.call("status", {})["text"]
+    no = b.call("log_back_in_now", {})
+    assert no["ok"] is False and "Other is using the same account" in no["text"] and not bot.wait_cut.is_set()
+
+
+class LoginWindow(FullWindow):
+    """A window that can log a character in: which game it found or opened."""
+
+    def __init__(self, pid: int, schedules: str) -> None:
+        super().__init__(pid, "Other", schedules)
+        self.asked: list[str] = []
+        self.login_starts: dict[str, Any] = {}
+
+    def automatic_login_window(self, profile: str) -> tuple[int | None, str]:
+        self.asked.append(profile)
+        return None, "opening a game for Simchar"
+
+    def cancel_login_starts(self, only: list[str] | None = None) -> bool:
+        self.login_starts.clear()
+        return True
+
+
+def test_logging_a_character_in_over_another_of_its_account_needs_confirm(
+        piped: Callable[[Window], mcpserver.Bridge], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unclefarmer.engine import plan as plans
+    from unclefarmer.gui.mainparts import runs
+
+    def names() -> list[str]:
+        return ["Wolves"]
+    monkeypatch.setattr(plans, "names", names)
+    settings.save_profile("Simchar", settings.load_profile("Simchar"))
+    w = LoginWindow(os.getpid(), str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    user: list[str | None] = ["Other"]
+
+    def account_user(_frame: Any, _profile: str) -> str | None:
+        return user[0]
+    monkeypatch.setattr(runs, "account_user", account_user)
+    b = piped(w)
+    no = b.call("start_plan", {"character": "Simchar", "name": "Wolves", "type": "plan"})
+    assert no["ok"] is False and "would put Other out" in no["text"] and w.asked == []
+    go = b.call("start_plan", {"character": "Simchar", "name": "Wolves", "type": "plan", "confirm": True})
+    assert go["ok"] is True and go["data"] == {"waiting": True} and w.asked == ["Simchar"]
+    user[0] = None                                      # the account is free: nothing to ask
+    assert b.call("start_plan", {"character": "Simchar", "name": "Wolves", "type": "plan"})["ok"] is True
+
+
+def test_a_login_script_starts_in_its_own_characters_game(
+        piped: Callable[[Window], mcpserver.Bridge], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not on whoever is in the game the call names."""
+    from unclefarmer.engine import plan as plans
+    from unclefarmer.gui.mainparts import runs
+
+    def names() -> list[str]:
+        return ["Morning"]
+
+    def read(_item: Any, _profile: str | None) -> tuple[str, str, None]:
+        return "login Simchar\nfarm\n", "Simchar", None
+    monkeypatch.setattr(runs, "run_text_and_profile", read)
+    monkeypatch.setattr(plans, "script_names", names)
+    w = LoginWindow(os.getpid(), str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    b = piped(w)
+    for args in ({}, {"game": os.getpid()}):
+        got = b.call("start_plan", {"name": "Morning", "type": "script", **args})
+        assert got["ok"] is True and got["data"] == {"waiting": True}
+    assert w.asked == ["Simchar", "Simchar"] and w.started == []
+
+
+def test_stop_cancels_a_script_waiting_for_its_game(piped: Callable[[Window], mcpserver.Bridge],
+                                                    tmp_path: Path) -> None:
+    w = LoginWindow(os.getpid(), str(tmp_path / "schedules.json"))
+    w.s["mcp_control"] = True
+    w.login_starts["Simchar"] = SimpleNamespace(item=("script", "Morning"))
+    b = piped(w)
+    got = b.call("status", {})
+    assert got["data"]["waiting_for_a_game"] == [{"character": "Simchar", "script": "Morning"}]
+    assert "Morning waits for Simchar's game" in got["text"]
+    assert "won't start" in b.call("stop", {})["text"] and w.login_starts == {} and w.stopped == []
+    assert "No bot is running" in b.call("stop", {})["text"]
 
 
 # ------------------------------------------------- what upstream's own MCP had (removed upstream, ported here)

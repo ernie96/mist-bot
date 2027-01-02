@@ -26,6 +26,7 @@ from .teamtab import load_team, save_team, team_page
 from .triggers import SequenceEditor
 
 STYLES = ("auto", "follow", "stationary")
+REPAIR_WITH = ("toolbox_smith", "toolbox", "off")      # the "Repair gear" choice, in its list's order
 # The fighting choices of the character window's own page, put back to their defaults by Advanced
 # settings' "Reset the fighting settings" (with its own pages' fine tuning and the skills' uses).
 MAIN_FIGHTING = ("attack_style", "fight_back", "nearest_monster", "fight_locked", "shoot_while_walking",
@@ -306,13 +307,12 @@ class ProfileDialog(Dialog):
                                        p.get("nearest_monster", True))
         self.fight_locked = f.check(_("Fight monsters another player is already killing"),
                                     p.get("fight_locked", False))
-        self.shoot_while_walking = f.check(
-            _("Shoot monsters in reach while walking to the ne&xt one (a character that fights from afar)"),
-            p.get("shoot_while_walking", False))
+        self.shoot_while_walking = f.check(_("Attack while moving"), p.get("shoot_while_walking", False))
         self.skills_by_slot = f.check(_("Press s&kills through the game, not the keyboard"),
                                       p.get("skills_by_slot", True))
         self.walk_diagonal = f.check(_("Walk d&iagonally across open ground (both direction keys at once)"),
                                      p.get("walk_diagonal", True))
+        self.follow_arrows = f.check(_("Follow key walks with the movement keys"), p.get("follow_arrows", False))
         self.use_buffs = f.check(_("Keep the class's b&uffs up"), p.get("use_buffs", True))
         self.use_dispel = f.check(_("Re&move debuffs with the class's dispel"), p.get("use_dispel", True))
         self.use_combos = f.check(_("Use the &combos of the activated talents"), p.get("use_combos", True))
@@ -381,13 +381,22 @@ class ProfileDialog(Dialog):
             _("Stop when the next level needs less than (experience):"),
             max(1, int(p.get("level_keep_xp", 100000) or 100000)), 1, settings.LEVEL_KEEP_MOST)
         f = group(panel, box, _("Gear"))
-        self.repair = f.check(_("Repair &gear with toolboxes from the bag"), p.get("repair_with", "toolbox") != "off")
+        self.repair = f.choice(_("Repair &gear:"), [
+            _("Toolboxes from the bag, else the blacksmith"), _("Toolboxes from the bag only"), _("No repair")],
+            pick(REPAIR_WITH, p.get("repair_with"), 1))      # a value of no choice: toolboxes only, as the bot reads it
         self.gear_stop = f.check(_("Stop if broken gear can't be repaired"), p.get("stop_when_gear_broken", True))
+        self.repair.Bind(wx.EVT_CHOICE, lambda e: (e.Skip(), self.enable_gear_stop()))
+        self.enable_gear_stop()
+
+    def enable_gear_stop(self) -> None:
+        """With no repair there is no stop for broken gear either: the box is greyed, its value kept."""
+        self.gear_stop.Enable(REPAIR_WITH[max(0, self.repair.GetSelection())] != "off")
 
     def bosses_page(self, nb: wx.Notebook) -> None:
         """The Bosses tab (engine/bosses.py): the steps kept from a boss, what to do about one that
-        keeps coming back, the demonized elites, and the chat rooms told of each boss seen, in the
-        bot's words or the player's own. It was a group at the bottom of Advanced, Fighting, where
+        keeps coming back, the demonized elites, the steps kept from a boss we fight
+        (engine/bossrange), and the chat rooms told of each boss seen, in the bot's words or the
+        player's own. It was a group at the bottom of Advanced, Fighting, where
         players didn't think of looking. The leaving boxes are off while bosses aren't kept away
         from, the wait's while the map isn't left."""
         p = self.p
@@ -408,6 +417,10 @@ class ProfileDialog(Dialog):
                                         "are no stronger than the farm's"), p.get("boss_away_farm", True))
         self.skip_elites = f.check(_("Leave demon&ized elites alone (they still get fought when they attack)"),
                                    p.get("skip_demonized_elites", False))
+        f = group(panel, box, _("While fighting a boss"))
+        self.boss_fight_keep, self.boss_fight_steps = f.optional(
+            _("Keep my &distance while fighting a boss"), bool(p.get("boss_fight_keep", False)),
+            _("Steps to keep from a boss you fight:"), p.get("boss_fight_steps") or 19, 5, 30)
         f = group(panel, box, _("Telling other players"))
         ticked = bosses.notice_rooms(p)
         self.boss_rooms = [(room, f.check(label, room in ticked)) for room, label in (     # bosses.NOTICE_ROOMS
@@ -457,9 +470,14 @@ class ProfileDialog(Dialog):
             self.potion_ui[kind] = {"choice": choice, "about": about, "values": []}
             choice.Bind(wx.EVT_CHOICE, self.potion_shower(kind))
         f = group(panel, box, _("Running out"))
-        self.potions_out = f.check(_("Stop when the potions run &out (not red ones for a class that heals with its "
-                                     "own skill, nor while a restock rule brings more)"),
+        self.potions_out = f.check(_("Stop when the potions run &out (not red ones for a healer with blue potions, "
+                                     "nor while a restock rule brings more)"),
                                    p.get("stop_when_out_of_potions", True))
+        self.practise_out = f.check(_("Before stopping, practise in the secret &room (no potions needed there; room "
+                                      "and assistant: Tools, Daily chores, Secret room)"),
+                                    p.get("practise_when_out_of_potions", False))
+        self.potions_out.Bind(wx.EVT_CHECKBOX, lambda e: (e.Skip(), self.enable_practise()))
+        self.enable_practise()
         f = group(panel, box, _("Checking vitals"))
         self.health_only_in_combat = f.check(
             _("Ask for HP, MP and the pet's vitals only at the start and in &combat"),
@@ -472,7 +490,7 @@ class ProfileDialog(Dialog):
         f = group(panel, box, _("Travel"))
         self.speed_beast = f.choice(_("&Travel on fusion beast (None: Walk to and poisoned ground still ride):"), [""])
         self.end_hearth = f.check(_("To end on a map without monsters, go home with the &hearthstone first (off: walk "
-                                    "there)"), p.get("end_with_hearthstone", True))
+                                    "there)"), p.get("end_with_hearthstone", False))
         self.pet_list = labeled(panel, box, _("P&ets (ticked ones come out, first ready one first):"),
                                 lambda w: wx.CheckListBox(w, size=wx.Size(-1, 120)), 1)
         buttons(panel, box, (_("Move &up"), lambda e: self.move_pet(-1)),
@@ -680,8 +698,7 @@ class ProfileDialog(Dialog):
                                             err=e))
             if stage == "before":
                 self.skip_before = wx.CheckBox(child, label=_(
-                    "Skip this list when the run starts on its first farming &map (a Stop, then a start "
-                    "again where it was farming)"))
+                    "Skip this list when the run starts on its first farming &map, or next to it"))
                 self.skip_before.SetValue(bool(self.p.get("skip_before_on_farm", True)))
                 body.Add(self.skip_before, 0, wx.BOTTOM, CONTROL_GAP)
             editor = SequenceEditor(child, cfg, keyboard_names=tuple(keyboard.names(self.p)))
@@ -782,6 +799,10 @@ class ProfileDialog(Dialog):
         for c in (mp["choice"], mp["about"]):
             c.Enable(on)
             enable_label(c, on)
+
+    def enable_practise(self) -> None:
+        """Practising comes at the stop for want of potions: with no such stop there is nothing to choose."""
+        self.practise_out.Enable(self.potions_out.GetValue())
 
     def show_potion(self, kind: str) -> None:
         ui = self.potion_ui[kind]
@@ -957,6 +978,7 @@ class ProfileDialog(Dialog):
         p["shoot_while_walking"] = self.shoot_while_walking.GetValue()
         p["skills_by_slot"] = self.skills_by_slot.GetValue()
         p["walk_diagonal"] = self.walk_diagonal.GetValue()
+        p["follow_arrows"] = self.follow_arrows.GetValue()
         p["use_buffs"] = self.use_buffs.GetValue()
         p["use_dispel"] = self.use_dispel.GetValue()
         p["use_combos"] = self.use_combos.GetValue()
@@ -969,6 +991,8 @@ class ProfileDialog(Dialog):
         p["boss_away_most"] = max(self.boss_away_first.GetValue(), self.boss_away_most.GetValue())
         p["boss_away_farm"] = self.boss_away_farm.GetValue()
         p["skip_demonized_elites"] = self.skip_elites.GetValue()
+        p["boss_fight_keep"] = self.boss_fight_keep.GetValue()
+        p["boss_fight_steps"] = self.boss_fight_steps.GetValue()
         p["boss_notice_rooms"] = [room for room, box in self.boss_rooms if box.GetValue()]
         p["boss_notice_text"] = " ".join(self.boss_text.GetValue().split())
         p["game_speech"] = OWN_SPEECH[max(0, self.game_speech.GetSelection())]
@@ -989,7 +1013,7 @@ class ProfileDialog(Dialog):
         p["drop_keep_minutes"] = self.drop_keep.GetValue()
         p["stop_before_level"] = self.level_stop.GetValue()
         p["level_keep_xp"] = self.level_keep.GetValue()
-        p["repair_with"] = "toolbox" if self.repair.GetValue() else "off"
+        p["repair_with"] = REPAIR_WITH[self.repair.GetSelection()]
         p["stop_when_gear_broken"] = self.gear_stop.GetValue()
         for kind, ui in self.potion_ui.items():
             chosen = ui["values"][max(0, ui["choice"].GetSelection())]
@@ -999,6 +1023,7 @@ class ProfileDialog(Dialog):
         p["mp_use"] = self.mp_use.GetValue()
         p["heal_with_skill"] = self.heal_skill.GetValue()
         p["stop_when_out_of_potions"] = self.potions_out.GetValue()
+        p["practise_when_out_of_potions"] = self.practise_out.GetValue()
         p["health_only_in_combat"] = self.health_only_in_combat.GetValue()
         p["speed_beast"] = self.speed_values[max(0, self.speed_beast.GetSelection())]
         p["end_with_hearthstone"] = self.end_hearth.GetValue()

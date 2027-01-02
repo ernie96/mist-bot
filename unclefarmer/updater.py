@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import errno
 import hashlib
 import http.client
 import math
@@ -71,6 +72,11 @@ _changelog_cache: tuple[float, str] | None = None
 RELEASE_TTL = 300.0         # seconds GitHub's answer about the newest release is reused
 RATE_RETRY = 60             # seconds to wait after a limit that doesn't say how long
 RATE_STATE = "update-rate-limit.json"   # in logs/: a wait without a token outlives a restart of this copy
+# What Windows answers when its security stops a program or a file: an antivirus (225,
+# ERROR_VIRUS_INFECTED) or an application control policy such as Smart App Control (4551,
+# ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION). Said as such to the player (blocked_by_security).
+BLOCKED_BY_SECURITY = (225, 4551)
+_BLOCKED_SAID = re.compile(r"\[WinError (?:225|4551)\]|\(code (?:225|4551)\)")     # as Python writes it
 _release_lock = threading.Lock()
 _release_cache: dict[tuple[str, str, str, str], tuple[float, Release | None]] = {}
 _rate_limits: dict[tuple[str, str], float] = {}   # shared by Master and Dev
@@ -108,6 +114,58 @@ class RateLimited(UpdateError):
         minutes, seconds = divmod(max(1, math.ceil(until - time.time())), 60)
         delay = "%dm %02ds" % (minutes, seconds) if minutes else "%ds" % seconds
         super().__init__(_("GitHub's update request limit was reached. Try again in {delay}.", delay=delay))
+
+
+def blocked_by_security(error: object) -> bool:
+    """Did Windows security stop the update (BLOCKED_BY_SECURITY)? error: an exception, its causes looked at
+    too, or what the update helper wrote of one."""
+    if isinstance(error, str):
+        return _BLOCKED_SAID.search(error) is not None
+    seen: set[int] = set()
+    while isinstance(error, BaseException) and id(error) not in seen:
+        seen.add(id(error))
+        if getattr(error, "winerror", None) in BLOCKED_BY_SECURITY or _BLOCKED_SAID.search(str(error)):
+            return True
+        if isinstance(error, OSError) and _name_block(error) is not error:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _windows_answer(path: str) -> int:
+    """The error Windows answers to opening this file for reading: 0 when it opens, or can't be asked."""
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                           ctypes.c_uint32, ctypes.c_void_p]
+        create.restype = ctypes.c_void_p
+        # GENERIC_READ, shared with every other use, OPEN_EXISTING
+        handle = create(path, 0x80000000, 7, None, 3, 0x80, None)
+        if handle == ctypes.c_void_p(-1).value:
+            return ctypes.get_last_error()
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.CloseHandle(handle)
+    except (AttributeError, OSError):
+        pass
+    return 0
+
+
+def _name_block(error: OSError, path: str | None = None, folder: str | None = None) -> OSError:
+    """error as Windows would name it, when it only says "Invalid argument" about a file of the staging
+    folder: Python's open() and write() can't say a security block (the C runtime has no number for it),
+    so Windows is asked again about the file (path, or the error's own), while it is still there.
+    error itself when that is no block."""
+    name = path or error.filename
+    if (error.errno != errno.EINVAL or getattr(error, "winerror", None) is not None
+            or not isinstance(name, str) or not _inside(name, folder or UPDATE)):
+        return error
+    code = _windows_answer(name)
+    if code not in BLOCKED_BY_SECURITY:
+        return error
+    named = OSError(None, "Windows security blocked the file", name, code)
+    named.__cause__ = error
+    return named
 
 
 class Release(TypedDict):
@@ -680,6 +738,9 @@ def download(rel: Release, progress: Callable[[int, int], object] | None = None)
             got = _fetch(rel, path, progress)
             signature = _fetch_signature(rel)
             if not verify(PUBLIC_KEY, path, ASSET, signature):
+                code = _windows_answer(path)       # (a file Windows won't let us read isn't an unsigned one)
+                if code in BLOCKED_BY_SECURITY:
+                    raise UpdateError("Windows security blocked the downloaded file (code %d)" % code)
                 raise UpdateError("the download isn't signed by Mist Bot's publisher, so it was not installed")
         except UpdateError as e:
             for leftover in (path + ".part", path):
@@ -743,7 +804,8 @@ def _fetch(rel: Release, path: str, progress: Callable[[int, int], object] | Non
                 if progress and progress(done, total) is False:
                     raise UpdateError("cancelled")
     except (urllib.error.URLError, OSError) as e:
-        raise UpdateError("the download failed: %s" % getattr(e, "reason", e))
+        named = _name_block(e, path + ".part")
+        raise UpdateError("the download failed: %s" % getattr(named, "reason", named)) from named
     if total and done != total:
         raise UpdateError("the download stopped at %d of %d bytes" % (done, total))
     if rel.get("sha256") and sha.hexdigest() != rel["sha256"]:
@@ -761,19 +823,19 @@ def quote(value: str) -> str:
 def install_script(pids: list[int], new_exe: str, exe: str, version: str, result: str) -> str:
     """The helper: wait for the app to exit, move the old exe aside, copy the new one in (retrying
     while the old one is still locked), put the old one back if that fails, write the result for
-    the restarted app, then start it. The .old copy goes at the next start (tidy)."""
+    the restarted app (with Windows' own code for what went wrong), then start it. The .old copy goes at the next start (tidy)."""
     old = exe + ".old"
     ok_json = '{"version": %s, "ok": true, "error": ""}' % json.dumps(version)
-    bad_json = ('{"version": %s, "ok": false, "error": "the exe couldn\'t be replaced (still in use?)"}'
+    bad_json = ('{"version": %s, "ok": false, "error": "the exe couldn\'t be replaced, still in use? (code CODE)"}'
                 % json.dumps(version))
-    return ("Wait-Process -Id %s -Timeout 120 -ErrorAction SilentlyContinue; $ok = $false; "
+    return ("Wait-Process -Id %s -Timeout 120 -ErrorAction SilentlyContinue; $ok = $false; $code = 0; "
             "for ($i = 0; $i -lt 30 -and -not $ok; $i++) { try { "
             "Move-Item -LiteralPath %s -Destination %s -Force -ErrorAction Stop; "
             "try { Copy-Item -LiteralPath %s -Destination %s -Force -ErrorAction Stop; $ok = $true } "
             "catch { Move-Item -LiteralPath %s -Destination %s -Force -ErrorAction SilentlyContinue; throw } "
-            "} catch { Start-Sleep -Seconds 1 } }; "
+            "} catch { $code = $_.Exception.HResult -band 0xFFFF; Start-Sleep -Seconds 1 } }; "
             "if ($ok) { Set-Content -LiteralPath %s -Value %s -Encoding UTF8 } "
-            "else { Set-Content -LiteralPath %s -Value %s -Encoding UTF8 }; "
+            "else { Set-Content -LiteralPath %s -Value (%s -creplace 'CODE', $code) -Encoding UTF8 }; "
             "Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue; "
             "Start-Process -FilePath %s -WorkingDirectory %s"
             % (",".join(str(p) for p in pids), quote(exe), quote(old), quote(new_exe), quote(exe),

@@ -270,6 +270,21 @@ def farms_public(nodes: list[Any], subs: dict[str, list[Any]] | None = None) -> 
     return False
 
 
+def follow_roles(nodes: list[Any], subs: dict[str, list[Any]] | None, default: str) -> set[str]:
+    """The roles of a parsed script's follow lines, however deep: each line's own role=, else default."""
+    todo: list[Any] = list(nodes) + [n for body in (subs or {}).values() for n in body]
+    roles: set[str] = set()
+    while todo:
+        node = todo.pop()
+        if getattr(node, "kind", "") == "follow":
+            chosen: dict[str, Any] = getattr(node, "opts", {}).get("follow") or {}
+            roles.add(str(chosen.get("role", default)))
+        todo.extend(getattr(node, "body", []) or [])
+        for _cond, body in getattr(node, "branches", []) or []:
+            todo.extend(body)
+    return roles
+
+
 def called_from(nodes: list[Any], subs: dict[str, list[Any]]) -> list[Any]:
     """Lines and every sub they call (a `call` line, however deep in its blocks, and the calls those
     subs make in turn): a sub no line reaches isn't in it, and a sub that calls itself is read once."""
@@ -401,6 +416,15 @@ def _run_listed(b: Bot, job: str, places: dict[str, Any] | None, index: int,
             b.daily_done = True
 
 
+def _chores_went_well(b: Bot, job: str, must: bool) -> None:
+    """The chores run goes on past a chore that fails, so a chores step that must succeed is told
+    afterwards: Stopped when something went wrong with one (a menu that didn't come, a refusal, what
+    couldn't be confirmed). Nothing to do is no failure."""
+    wrong: list[str] = getattr(b, "chore_problems", [])
+    if job == "chores" and must and wrong:
+        raise Stopped(_("something went wrong with: {chores}", chores=", ".join(wrong)))
+
+
 def _done_before(leading: list[str], job: str, head: str, log: Callable[..., None]) -> bool:
     """A step that a run cut off in the middle of the list had finished (leading: those still to be
     found at the head of the list, in order): left out, and said. The first step that isn't one of
@@ -443,6 +467,7 @@ def run_stage(b: Bot, stage: str, log: Callable[..., None], stopped: Callable[[]
         log(_("{stage}, automatically: {job}", stage=head, job=what(job)))
         try:
             _run_listed(b, job, places, index, farming_window, log, stage == "after")
+            _chores_went_well(b, job, rows[index]["deterministic"])
             done.append((job, True))
         except (GameBroken, WrongCharacter, GameLost):
             done.append((job, False))

@@ -40,7 +40,7 @@ OURS = ("pyproject.toml", "unclefarmer/__init__.py", "README.md", "CONTRIBUTING.
 # when they merged without a conflict (a clean merge can still pull in calls to upstream's updater).
 FORK_OWNED = ("unclefarmer/updater.py", "unclefarmer/gui/mainparts/updates.py", "release.py", "build_exe.py",
               "tests/test_updater.py", "tests/test_update_channels.py", "tests/test_ci_build.py",
-              "tests/test_built_copy.py")
+              "tests/test_built_copy.py", "tests/test_update_blocked.py", "ci_build.py", ".github/workflows/ci.yml")
 # Upstream's own updater (bootstrap.exe and its recovery), which the fork leaves out.
 FORK_DROPPED = re.compile(r"^(unclefarmer/update_recovery\.py|unclefarmer/native/bootstrap\.c|"
                           r"docs/UPDATER_[A-Z_]+\.md|tests/test_update(r)?_(recovery|hardening|reliability|compat|agent_running)\.py|"
@@ -48,7 +48,9 @@ FORK_DROPPED = re.compile(r"^(unclefarmer/update_recovery\.py|unclefarmer/native
                           # its signed manifests (switched off upstream; the fork signs its one exe itself)
                           r"sign_release\.py|verify_release\.py|unclefarmer/(ed25519|update_keys|update_trust)\.py|"
                           r"tests/(test_ed25519|test_sign_release|test_update_signature|test_update_signed_download|"
-                          r"test_release_checks|test_update_robustness|update_test_key)\.py|tests/data/ed25519_rfc8032\.json)$")
+                          r"test_release_checks|test_update_robustness|update_test_key|test_ci_signing|test_stable_signing|"
+                          r"test_update_mandatory|test_dev_publishing|fake_github)\.py|"
+                          r"tests/data/ed25519_rfc8032\.json|\.github/rulesets/stable-tags\.json)$")
 REGENERATED = re.compile(r"^(lang/.*\.(pot|po|mo)|uv\.lock)$")
 
 

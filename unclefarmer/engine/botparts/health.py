@@ -6,12 +6,12 @@ through self whatever part they live in.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, NoReturn
 
 from ... import atlas, gamekeys, jsonio
 from ...i18n import _
-from .. import combat, followopts, hazards, poisonmap, potions, repair, teamhunt, zonefarm
+from .. import beasts, combat, followopts, hazards, poisonmap, potions, repair, teamhunt, zonefarm
 from .base import (CONFIRM, RESPAWN, STOPPING, LosingFight, Respawned, Stopped, is_respawn_menu, potion_kind)
 from ...link import GameLink
 from .parts import as_bot, Parts
@@ -33,6 +33,12 @@ STARTUP_VITALS_WAIT = 3.0  # seconds to wait for the first async ask vitals repl
 
 class HealthMixin(Parts):
     POTIONS_LOW = 20      # warn once when this few are left
+    beast_seen: tuple[dict[str, Any] | None, float] | None = None    # (beasts.owned: what the panel showed on)
+    beast_changed_at = 0.0       # ... and when that last changed
+    swift_hp = 0                 # the max HP the Swift beast we ride adds, as last looked
+    _panel_looked = False
+    heal_lacks_mp = False        # no magic for the class's quick heal, as last looked
+    heal_magic: tuple[float, float] | None = None    # (MP, max MP) the heal skills are pressed by (magic_left)
     POTIONS_READ = 60.0      # seconds a reading of the hotkeys and potions stands
     POTIONS_READ_LOW = 5.0   # ... with a potion stack at POTIONS_LOW or under
     agent_ask: bool = False
@@ -240,7 +246,7 @@ class HealthMixin(Parts):
         first, when few are left; at none, read the bag again a few seconds later to be sure, then
         stop - the guard then defends and ends at the plan's end place. Potions a restock trip of
         this run can still bring (town.brings_potions) are left to it; a class that heals itself
-        only gets the warnings for reds."""
+        goes on without reds while it takes blue potions (_heal_goes_on)."""
         if not self.p.get("stop_when_out_of_potions", True) or self._potions_stopped:
             return        # once: the guard's defend() and finish() run through here too
         for kind, label in (("hp", _("red")), ("mp", _("blue"))):
@@ -253,6 +259,8 @@ class HealthMixin(Parts):
             if stock > 0:
                 had[kind] = True
                 self._potions_out.pop(kind, None)
+                if kind == "hp":
+                    self._potions_out.pop("heal", None)
                 if stock <= self.POTIONS_LOW and kind not in self._potions_warned:
                     self._potions_warned.add(kind)
                     self.log(_("only {n} {kind} potions left", n=stock, kind=label), speak=True)
@@ -266,17 +274,68 @@ class HealthMixin(Parts):
             since = self._potions_out.get(kind)
             if since is None:
                 self._potions_out[kind] = now
-                if self.potion_slots is not None:
-                    self.potion_slots = (0.0, self.potion_slots[1], self.potion_slots[2], self.potion_slots[3])   # read again next time
+                self._read_potions_again()
                 continue
             if now - since < 3:
                 continue
-            if kind == "hp" and getattr(self, "_heals", False):
-                if kind not in self._potions_warned_out:
-                    self._potions_warned_out.add(kind)
-                    self.log(_("no red potions left - healing with skills only"), speak=True)
+            if kind == "hp" and self._heal_goes_on(now):
                 continue
             self._stop_out_of(kind, label)
+
+    def _read_potions_again(self) -> None:
+        """The next look at the potions reads the bag anew."""
+        if self.potion_slots is not None:
+            self.potion_slots = (0.0, self.potion_slots[1], self.potion_slots[2], self.potion_slots[3])
+
+    def _heal_goes_on(self, now: float) -> bool:
+        """Out of red potions: does a class that heals with its own skill go on without them? Only while it
+        takes blue potions ("Use MP potions" ticked, and some to drink or a restock rule bringing more):
+        the skill alone runs out of magic. Blue ones missing from the bag are looked at twice, as the red
+        ones were. False, with why said aloud, when the run is to stop."""
+        book = getattr(self, "skillbook", None)      # (read again after a pause: the heal may be gone)
+        if not (getattr(self, "_heals", False) and (book is None or book.ok and book.healer())):
+            return False
+        if not self.p.get("mp_use", True):
+            self.log(_("no red potions left and \"Use MP potions\" is unticked: the heal skill alone would run "
+                       "out of magic"), speak=True)
+            return False
+        if self.potion_stock("mp") != 0 or self._restock_brings("mp"):
+            self._potions_out.pop("heal", None)
+            if "hp" not in self._potions_warned_out:
+                self._potions_warned_out.add("hp")
+                self.log(_("no red potions left - healing with skills only"), speak=True)
+            return True
+        since = self._potions_out.get("heal")
+        if since is None:
+            self._potions_out["heal"] = now
+            self._read_potions_again()
+            return True
+        if now - since < 3:
+            return True
+        if self._reserve_blocks("mp"):
+            self.log(_("{kind} potions can't be refilled: the arnebia reserve would be used", kind=_("blue")),
+                     speak=True)
+        self.log(_("no red potions left and no blue potion to drink: the heal skill alone would run out of magic"),
+                 speak=True)
+        return False
+
+    def _heal_goes_on_again(self) -> bool:
+        """For a run carried on after a stop for want of red potions, before its first look after itself: a class
+        that heals with its own skill farms on while it takes blue potions (_heal_goes_on judges from then on).
+        The skills are read now if nothing has read them yet."""
+        p = self.p
+        if self.walk_only or not (p.get("mp_use", True) and p.get("heal_with_skill", True)
+                                  and p.get("smart_skills", True)):
+            return False
+        if not (self.potion_stock("mp") != 0 or self._restock_brings("mp")):
+            return False
+        if self.skillbook is None:
+            self.skillbook = combat.SkillBook(as_bot(self))
+        healer = self._heal_on_keys()
+        if healer is None:
+            return False
+        self._now_heals(healer)
+        return True
 
     def _stop_out_of(self, kind: str, label: str) -> NoReturn:
         """End the run for want of potions of that kind. When the arnebia reserve is what kept a
@@ -285,7 +344,11 @@ class HealthMixin(Parts):
         if self._reserve_blocks(kind):
             self.log(_("{kind} potions can't be refilled: the arnebia reserve would be used", kind=label), speak=True)
         self._potions_stopped = True
-        raise Stopped(_("out of {kind} potions - stopping", kind=label), final=True)
+        stop = Stopped(_("out of {kind} potions - stopping", kind=label), final=True)
+        if (self.p.get("practise_when_out_of_potions", False) and getattr(self, "farm_filter", None) is not None
+                and not getattr(self, "in_instance", False)):
+            stop.practise = kind          # farm() practises in the secret room, then the run ends as it says
+        raise stop
 
     def _fights_on(self) -> bool:
         """Does this run fight on, so that running out of potions must stop it? A farm (a dungeon too),
@@ -313,7 +376,8 @@ class HealthMixin(Parts):
 
     def potion_plan(self, kind: str, top: float) -> tuple[float, float, dict[str, Any] | None]:
         """(drink below percent, seconds between, potion info or None) for "hp"/"mp": the profile's
-        numbers where the player typed some, else worked out from the potion the game describes."""
+        numbers where the player typed some, else worked out from the potion the game describes. A
+        typed time between two potions is never shorter than the potion's own, as for the pet's."""
         _key, name = self.potion(kind)
         inf = potions.info(name)
         below = self.p.get(kind + "_below", "auto")
@@ -321,7 +385,9 @@ class HealthMixin(Parts):
             below = potions.mark(inf, top) or potions.FALLBACK_MARK
         gap = self.p.get(kind + "_cooldown", "auto")
         if potions.auto(gap):
-            gap = inf["cd"] + 0.3 if inf else potions.FALLBACK_GAP
+            gap = inf["cd"] + potions.CD_MARGIN if inf else potions.FALLBACK_GAP
+        elif inf:
+            gap = max(float(gap), inf["cd"] + potions.CD_MARGIN)
         told = getattr(self, "_told_potion", {})
         say = (name, int(below), gap)
         if name and told.get(kind) != say:
@@ -379,6 +445,8 @@ class HealthMixin(Parts):
             return False     # (a Swift beast turns every skill off)
         if self.skills_off(me):
             return False     # a safe zone (towns, villages): the game takes no skill there, the red potions heal
+        if beasts.swift_ridden(as_bot(self)) is not None:
+            return False     # (a Swift beast on any other walk: the same)
         if self.skillbook is None:
             if share >= p.get("heal_below", 85) and not self.resting:
                 return bool(getattr(self, "_heals", False))
@@ -387,17 +455,68 @@ class HealthMixin(Parts):
         healer = sb.healer()
         if not (sb.ok and healer):
             return False
+        self._now_heals(healer)
+        return True
+
+    def _now_heals(self, healer: dict[str, Any]) -> None:
+        """This character heals with its own skill: said once."""
         if not getattr(self, "_heals", False):
             self._heals = True
+            p = self.p
             self.log(_("heals with {skill} below {pct}% HP; red potions only below {low}%",
                        skill=healer["name"], pct=p.get("heal_below", 85), low=p.get("heal_potion_below", 50)))
-        return True
+
+    def _heal_on_keys(self) -> dict[str, Any] | None:
+        """The class's quick heal, when the skills are read and it is on a key."""
+        sb = self.skillbook
+        return sb.healer() if sb is not None and sb.ok else None
+
+    def _heals_others(self) -> bool:
+        """Is the heal skill also cast on others now: teammates while following, or the pet out?"""
+        if (getattr(self, "following", None) and self.p.get("team_heal", True)
+                and not followopts.attack_only(as_bot(self))):
+            return True
+        return bool(self.p.get("pet_heal_with_skill", True)) and getattr(self, "pet_out", None) is not None
+
+    def magic_left(self, me: dict[str, Any], now: float) -> tuple[float, float] | None:
+        """(our MP, as last read and with the blue potions drunk since, max MP), by which the heal skills on
+        our keys are pressed or not (heal_magic): None when the skills aren't read or no MP was read yet."""
+        sb = self.skillbook
+        reading = self.mp_now(me, now) if sb is not None and sb.ok else None
+        if reading is None:
+            return None
+        mp, top = reading
+        return min(top, mp + self.mp_added), top
+
+    def no_mp_for_heal(self, me: dict[str, Any], now: float) -> bool:
+        """Our MP (magic_left) can't pay for the class's quick heal: it isn't counted on then
+        (heal_lacks_mp), and the red potions are drunk at their usual mark. An MP not read yet says
+        nothing."""
+        healer = self._heal_on_keys()
+        magic = self.magic_left(me, now) if healer else None
+        return healer is not None and magic is not None and combat.magic_short(healer, *magic)
+
+    def _other_heals(self) -> list[dict[str, Any]]:
+        """The heal skills on our keys beside the quick one that the bot presses: the big ones (a totem,
+        Light of Miracles), and those the player wants whenever they are ready."""
+        sb = self.skillbook
+        if sb is None or not sb.ok:
+            return []
+        slots: dict[int, list[dict[str, Any]]] = getattr(sb, "slots", {})
+        return [x for row in slots.values() for x in row if x.get("role") == "heal" and x.get("use") != "never"
+                and (combat.SkillBook.big_heal(x) or x.get("use") == "ready")]
+
+    def _heal_short(self) -> bool:
+        """Does one of those wait for magic?"""
+        magic = self.heal_magic
+        return magic is not None and any(combat.magic_short(x, *magic) for x in self._other_heals())
 
     def support_between_fights(self, me: dict[str, Any], now: float) -> None:
         """Out of a fight the skill picker doesn't run, so heal, dispel and keep long buffs up here
         (every class: buffs and dispels aren't only for healers). Never into a menu of ours."""
         p = self.p
-        if self.walk_only or not p.get("smart_skills", True) or self.skills_off(me):
+        if self.walk_only or not p.get("smart_skills", True) or self.skills_off(me) \
+                or beasts.swift_ridden(as_bot(self)) is not None:
             return           # a Swift beast turns every skill off; a safe zone takes none
         # Inside a fight the skill picker presses everything - except while we walk up to the
         # target: then only shields and big heals, here. Walking into a pack is when a melee
@@ -664,7 +783,11 @@ class HealthMixin(Parts):
         from the highest MP read this run."""
         sheet: dict[str, Any] = me.get("sheet") or {}
         if sheet.get("maxmp"):
-            self.maxmp = sheet["maxmp"]
+            bonus = beasts.speed_bonus(as_bot(self))     # (our own maximum: without a Swift beast's)
+            if now - sheet.get("age", 999) > self.beast_changed_at + 1.5:     # it shows the beast that is on
+                self.maxmp = max(1, sheet["maxmp"] - (bonus[1] if bonus and bonus[1] < sheet["maxmp"] else 0))
+            elif bonus:
+                return None    # what we hold may be another beast's: nothing by it until a sheet shows this ride
         best = None          # (arrived at, mp)
         v: dict[str, Any] = me.get("vitals") or {}
         if v and v.get("mp", -1) >= 0 and v.get("age_ms", 1e9) < 120000:
@@ -703,6 +826,12 @@ class HealthMixin(Parts):
         quiet = (self.mp_share >= getattr(self, "mp_mark", 80.0) + 10 if self.mp_share is not None
                  else not self.p.get("mp_use", True))
         quiet = quiet and not (dispels and (self.in_fight or pending_dispel)) and not self._mp_refresh_due()
+        # (a heal counted on with MP potions off: in a fight, whether it can still be cast is what holds the
+        # red potions back, so that reading isn't left to grow old. Nor is it while a heal waits for magic -
+        # the quick one, or a big one in a fight: it is pressed again as soon as there is enough)
+        if (self.heal_lacks_mp or (self.in_fight and self._heal_short())
+                or (not self.p.get("mp_use", True) and getattr(self, "_heals", False) and self.in_fight)):
+            quiet = False
         if self.agent_ask:
             every = ASK_QUIET if quiet else ASK_EVERY
         else:
@@ -866,8 +995,7 @@ class HealthMixin(Parts):
         if getattr(self, "farming_on", None) is not None:
             teamhunt.observe(as_bot(self), me)
         now = self.clock.time()
-        hp, top = me.get("hp", 0), me.get("maxhp", 0) or 1
-        share = 100.0 * hp / top
+        hp = me.get("hp", 0)
         p = self.p
         # Any fall in our HP is an attack as far as the fusion beast is concerned (beasts.QUIET),
         # whatever the cast reports say: a hit they missed still keeps us in combat.
@@ -884,9 +1012,15 @@ class HealthMixin(Parts):
         # often as the potion's cooldown allows.
         # (heal_with_skill says no in a safe zone too; asked here as well, cheaply, so the rule stands
         # whatever heal_with_skill is - skills_off reads the map once every few seconds)
-        healer = self.heal_with_skill(me, share, now) and not self.skills_off(me)
+        # (by our own maximum HP: what a Swift beast adds is empty, and goes when we get off)
+        own_hp, own_top = self.own_hp(me)
+        share = 100.0 * own_hp / own_top
+        heal_keyed = self.heal_with_skill(me, share, now) and not self.skills_off(me)
+        self.heal_magic = self.magic_left(me, now)    # (before any press of a heal, the pet's and teammates' too)
+        self.heal_lacks_mp = self.no_mp_for_heal(me, now)
+        healer = heal_keyed and not self.heal_lacks_mp       # (no magic: the potions are all there is)
         self.support_between_fights(me, now)
-        self._hp_potion(hp, top, share, now, healer)
+        self._hp_potion(own_hp, own_top, share, now, healer)
         self._mp_potion(me, now)
         # Asking the game for our HP and MP (check_mp): with health_only_in_combat, at the start and in
         # fights only - and between fights while a debuff waits for our dispel, MP is below the blue
@@ -894,8 +1028,13 @@ class HealthMixin(Parts):
         # (HP is in the game's memory, MP the last reading) asks nothing, and runs as always.
         asking, in_startup = self._vitals_due(now)
         dispel_due = self._dispel_vitals_due(me)
-        if (p.get("mp_use", True) or dispel_due or self._dispel_wanted()) and (
-                asking or dispel_due or self._mp_check_due(p)):
+        # (with a heal skill, MP is read even without MP potions: without it the heal is neither pressed nor
+        # counted on; and between fights while a heal waits for it - ours, or one we give the pet or a teammate,
+        # whatever our own HP. A big heal is for a bad moment in a fight, where MP is read anyway)
+        waiting = self.heal_lacks_mp and (share < p.get("heal_below", 85) or self._heals_others())
+        wanted = (p.get("mp_use", True) or heal_keyed or self._heal_on_keys() or self._other_heals() or dispel_due
+                  or self._dispel_wanted())
+        if wanted and (asking or dispel_due or waiting or self._mp_check_due(p)):
             self.check_mp(now, me)
         self.watch_potions(now)
         if in_startup:
@@ -916,6 +1055,47 @@ class HealthMixin(Parts):
                 raise rule
         assert me is not None
         return me
+
+    def heal_in_room(self) -> None:
+        """In a secret room nothing is fought and no skill is cast: a death is handled (Respawned)
+        and a red potion is drunk when hurt and one is left - the rest of look_after is for farming
+        (skills, repairs, stop rules of a fight), and the room needs no potions."""
+        me = self.me()
+        if me.get("hp", 1) <= 0:
+            self.handle_death()
+        top = me.get("maxhp") or 0
+        if top and me.get("hp", 0) < top and self.potion_stock("hp") != 0:
+            hp = me.get("hp", 0)
+            self._hp_potion(hp, top, 100.0 * hp / top, self.clock.time(), False)
+
+    def had_potions(self, kinds: Sequence[str]) -> None:
+        """This run carried potions of these kinds (kept in its place, when they ran out and the run
+        was cut while practising in the secret room): an empty bag still stops it. They stay in the
+        place saved from now on, so that another cut before the stop doesn't lose them."""
+        for kind in kinds:
+            if kind in ("hp", "mp"):
+                self._potions_had[kind] = True
+                if kind not in self.practising_without:
+                    self.practising_without.append(kind)
+
+    def own_hp(self, me: dict[str, Any]) -> tuple[float, float]:
+        """(HP, max HP) by our own maximum, without what the Swift beast we ride adds: a potion or a
+        rest would fill that for nothing, as it goes when we get off."""
+        hp, top = me.get("hp") or 0, me.get("maxhp") or 0
+        if not top:
+            return hp, 1
+        if self.beast_seen is None and not self._panel_looked and hp < top:
+            self._panel_looked = True     # (a run that began on a beast: nothing has read the panel yet)
+            beasts.owned(as_bot(self))
+        bonus = beasts.speed_bonus(as_bot(self))
+        self.swift_hp = bonus[0] if bonus and bonus[0] < top else 0    # (the status reply takes it off too)
+        own = top - self.swift_hp
+        return min(hp, own), own
+
+    def own_hp_share(self, me: dict[str, Any]) -> float:
+        """own_hp, in percent."""
+        hp, top = self.own_hp(me)
+        return 100.0 * hp / top
 
     def _hp_potion(self, hp: float, top: float, share: float, now: float, healer: Any) -> None:
         if getattr(self, "dying_on_purpose", False):
@@ -999,7 +1179,7 @@ class HealthMixin(Parts):
     def _rest_up(self, me: dict[str, Any]) -> bool:
         """Nothing on us but HP well down: drink and wait before taking on the next monster,
         instead of pulling a new one (and its friends) at half HP."""
-        share = combat.hp_pct(me)
+        share = self.own_hp_share(me)
         if share >= self.p.get("rest_below", 60) or self.attackers():
             return False
         if self.clock.time() < getattr(self, "no_rest_until", 0):
@@ -1012,7 +1192,7 @@ class HealthMixin(Parts):
         while self.clock.time() < end:
             self.sleep(0.5)
             me = self.look_after()
-            now = combat.hp_pct(me)
+            now = self.own_hp_share(me)
             if now >= until or self.attackers() or hazards.inside(as_bot(self)):
                 break
             best = max(best, now)

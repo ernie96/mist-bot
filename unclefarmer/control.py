@@ -194,7 +194,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool("status", "Uncle Farmer's version, the open games (pid, character, map, whether a bot runs, what it runs, "
                    "paused, its last log line), how many plans and scripts there are, the agent's install state "
                    "and whether raw agent commands are allowed. Start here."),
-    Tool("list_games", "The open Mist World games with the agent: pid, character, server, map, and the run on each.",
+    Tool("list_games", "The open Mist World games with the agent: pid, character, server, map, and the run on each. "
+                       "waits_to_log_in says why a character whose wait is over still stays out.",
          {"refresh": _b("Look for newly opened or closed games first.")}),
     Tool("game_state", "A game's live state read from the game itself. part=summary (default): map, position, HP, "
                        "MP, level and the experience the next level still needs, pet, bag load, drop time, nearby "
@@ -260,13 +261,20 @@ TOOLS: tuple[Tool, ...] = (
                        "button does. Left out: what that character ran last. With character and no game, a "
                        "character that isn't logged in is logged in automatically (a game window is opened, and "
                        "the game's own saved account is used): the answer then says it is waiting; call again in "
-                       "half a minute.",
+                       "half a minute. A script whose login line names a character runs in that character's game "
+                       "the same way, whichever game is given. When another character of the same account is in the "
+                       "game on that server, logging in would put it out: that needs confirm=true, after asking the "
+                       "player.",
          {**GAME, "name": _s("The plan, script, job, or before/after."),
           "type": _s("plan, script, tool or trigger (a plan or script is found by name when left out).",
                      enum=["plan", "script", "tool", "trigger"]),
-          "character": _s("The character to run it for, logging it in when needed.")}, kind=ACT),
-    Tool("stop", "Stop a game's run the safe way, as the Stop button does.", GAME, kind=ACT),
-    Tool("stop_all", "Stop every running bot.", kind=ACT),
+          "character": _s("The character to run it for, logging it in when needed."),
+          "confirm": _b("true only to log the character in although that puts another one of its account out.")},
+         kind=ACT),
+    Tool("stop", "Stop a game's run the safe way, as the Stop button does. With no run there, it ends what waits: a "
+                 "chain or transfer between two runs, a wait logged out, a lost run being looked at, or a script "
+                 "waiting for its character's game.", GAME, kind=ACT),
+    Tool("stop_all", "Stop every running bot, and everything that waits to start or to carry on.", kind=ACT),
     Tool("character_chain", "Run, Character chain: several characters farm one after the other in one game. "
                             "action=status (default) lists the saved rows, which are done today and what is "
                             "going; start starts the saved chain on the game; stop ends it; next ends the "
@@ -280,7 +288,7 @@ TOOLS: tuple[Tool, ...] = (
                     enum=list(CHAIN_ENDS))}, kind=ACT),
     Tool("arnebia_transfer", "Tools, Arnebia transfer: moves arnebia from a payer character to the main character "
                              "of the same account through enhanced equipment, losing some on the way. "
-                             "action=status (default) gives its settings and totals; start (needs confirm) "
+                             "Both must be on the same server. action=status (default) gives its settings and totals; start (needs confirm) "
                              "starts or carries it on in the game; stop ends it. The player sets it up in "
                              "Uncle Farmer.",
          {**GAME, "action": _s("status, start or stop.", enum=list(JOB_ACTIONS)), **CONFIRM}, kind=ACT),
@@ -294,7 +302,8 @@ TOOLS: tuple[Tool, ...] = (
                         "first.",
          {**GAME, "minutes": _i("1 to 999."), **CONFIRM}, ("minutes", "confirm"), kind=RISKY),
     Tool("log_back_in_now", "End a wait early: the character logged out for a while logs back in at once, as the "
-                            "Log back in now button does.", GAME, kind=ACT),
+                            "Log back in now button does. While its account or its window is in use it "
+                            "can't, and the answer says why.", GAME, kind=ACT),
     Tool("run_script", "Run script text on a game now, without saving it. mode=job (default) runs it as the Tools "
                        "menu's jobs do: results kept, the end place and daily stop apply. mode=errand runs it as the "
                        "walking assistant does: it stays where it ends. Read script_reference first. Text with a "
@@ -317,6 +326,7 @@ TOOLS: tuple[Tool, ...] = (
                      "update_shard_prices, survey, buy_collection (collection items at the market, gold coins). "
                      "check_only only looks and spends nothing (gem_maker, gem_breaker, potion_maker, "
                      "craft_equipment, enhance, chores, bounties, gather, dungeon, lose_xp, buy_collection). "
+                     "enhance does every identical piece of a ticked name in the bag, one after the other. "
                      "Spending, selling, breaking, firing, "
                      "throwing away and publishing are real: confirm must be true for those.",
          {**GAME, "tool": _s("Which job.", enum=list(TOOL_NAMES)), "check_only": _b("Only look, spend nothing."),
